@@ -1,3 +1,7 @@
+## 1.0.1
+
+- Added the `maui` keyword.
+
 ## 1.0.0
 
 - Added Material 3 Expressive color schemes, typography, shapes and motion.
