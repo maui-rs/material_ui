@@ -10,6 +10,7 @@ mod icons;
 mod localization;
 mod motion;
 mod selection;
+mod shapes;
 mod surfaces;
 mod theme;
 
@@ -22,6 +23,7 @@ pub use maui::ui::{Selection, Suggestions, ValueRange};
 pub use md_icons as symbols;
 pub use motion::*;
 pub use selection::*;
+pub use shapes::*;
 pub use surfaces::*;
 pub use theme::*;
 
