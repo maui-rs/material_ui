@@ -1,17 +1,16 @@
 [package]
 name = "material_ui"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.97"
 description = "Material 3 Expressive components for MAUI"
 homepage = "https://maui.rs"
 repository = "https://github.com/maui-rs/material_ui"
 license = "MIT"
+keywords = ["maui"]
 categories = ["gui"]
 
 [package.metadata.maui]
-org = "rs.maui"
-kind = "ui"
 
 [dependencies]
 jiff = "1"
