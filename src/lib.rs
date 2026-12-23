@@ -18,6 +18,7 @@ mod selection;
 mod shapes;
 mod surfaces;
 mod theme;
+mod toolbar;
 
 pub use buttons::*;
 pub use chips::*;
@@ -36,6 +37,7 @@ pub use selection::*;
 pub use shapes::*;
 pub use surfaces::*;
 pub use theme::*;
+pub use toolbar::*;
 
 use maui::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, Role, SharedString, Stateful,
