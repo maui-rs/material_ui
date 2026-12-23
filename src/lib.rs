@@ -6,6 +6,7 @@
 mod buttons;
 mod chips;
 mod feedback;
+mod form;
 mod icons;
 mod inputs;
 mod localization;
@@ -18,6 +19,7 @@ mod theme;
 pub use buttons::*;
 pub use chips::*;
 pub use feedback::*;
+pub use form::*;
 pub use icons::*;
 pub use inputs::*;
 pub use localization::*;
