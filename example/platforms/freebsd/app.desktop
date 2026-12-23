@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=material_ui_example
+Icon=material_ui_example
+Exec=material_ui_example
+Terminal=false
+Categories=Utility;
