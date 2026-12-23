@@ -5,11 +5,13 @@
 //! is optional. The default follows each window's system appearance.
 mod buttons;
 mod icons;
+mod localization;
 mod motion;
 mod theme;
 
 pub use buttons::*;
 pub use icons::*;
+pub use localization::*;
 pub use maui::ui::{Selection, Suggestions, ValueRange};
 pub use md_icons as symbols;
 pub use motion::*;
