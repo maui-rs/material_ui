@@ -1,0 +1,149 @@
+use super::*;
+use std::collections::HashMap;
+
+/// Static UI strings. Month headings are formatted by the locale, independently
+/// of the text direction. Weekdays are listed starting with Sunday.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialStrings {
+    pub remove: &'static str,
+    pub close: &'static str,
+    pub confirm: &'static str,
+    pub cancel: &'static str,
+    pub previous_year: &'static str,
+    pub next_year: &'static str,
+    pub previous_month: &'static str,
+    pub next_month: &'static str,
+    pub weekdays: [&'static str; 7],
+    pub month_heading: &'static str,
+    pub months: [&'static str; 12],
+    pub hour: &'static str,
+    pub minute: &'static str,
+    pub period: [&'static str; 2],
+    pub edit_menu: ui::EditMenuLabels,
+    pub previous_item: &'static str,
+    pub next_item: &'static str,
+    pub refresh: &'static str,
+    pub refreshing: &'static str,
+    pub release_to_refresh: &'static str,
+}
+impl MaterialStrings {
+    pub const ENGLISH: Self = Self {
+        remove: "Remove",
+        close: "Close",
+        confirm: "OK",
+        cancel: "Cancel",
+        previous_year: "Previous year",
+        next_year: "Next year",
+        previous_month: "Previous month",
+        next_month: "Next month",
+        weekdays: ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"],
+        month_heading: "{month} {year}",
+        months: [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ],
+        hour: "Hour",
+        minute: "Minute",
+        period: ["AM", "PM"],
+        edit_menu: ui::EditMenuLabels::ENGLISH,
+        previous_item: "Previous item",
+        next_item: "Next item",
+        refresh: "Refresh",
+        refreshing: "Refreshing",
+        release_to_refresh: "Release to refresh",
+    };
+    pub const CHINESE: Self = Self {
+        remove: "移除",
+        close: "关闭",
+        confirm: "确定",
+        cancel: "取消",
+        previous_year: "上一年",
+        next_year: "下一年",
+        previous_month: "上个月",
+        next_month: "下个月",
+        weekdays: ["日", "一", "二", "三", "四", "五", "六"],
+        month_heading: "{year} 年 {month} 月",
+        months: [
+            "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
+        ],
+        hour: "小时",
+        minute: "分钟",
+        period: ["上午", "下午"],
+        edit_menu: ui::EditMenuLabels::CHINESE,
+        previous_item: "上一项",
+        next_item: "下一项",
+        refresh: "刷新",
+        refreshing: "正在刷新",
+        release_to_refresh: "松开刷新",
+    };
+    pub fn month_title(&self, date: Date) -> String {
+        self.month_heading
+            .replace("{year}", &date.year().to_string())
+            .replace("{month}", self.months[(date.month() - 1) as usize])
+    }
+    pub fn current<'a>(w: &'a Window, cx: &'a App) -> &'a Self {
+        if let Some(strings) = w.inherited::<Self>() {
+            return strings;
+        }
+        let locale = w.system_preferences().locale.as_deref().unwrap_or("en");
+        if let Some(locales) = cx.try_global::<Localizations>() {
+            locales.resolve(locale)
+        } else {
+            builtin(locale)
+        }
+    }
+    /// Apply to a subtree, including field actions and popup content.
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+fn builtin(locale: &str) -> &'static MaterialStrings {
+    if locale
+        .split(['-', '_'])
+        .next()
+        .is_some_and(|s| s.eq_ignore_ascii_case("zh"))
+    {
+        &MaterialStrings::CHINESE
+    } else {
+        &MaterialStrings::ENGLISH
+    }
+}
+
+/// Exact locale, then progressively shorter subtags, then the built-in locale.
+#[derive(Default)]
+pub struct Localizations(HashMap<String, MaterialStrings>);
+impl maui::Global for Localizations {}
+impl Localizations {
+    pub fn with(mut self, locale: &str, strings: MaterialStrings) -> Self {
+        self.0
+            .insert(locale.replace('_', "-").to_ascii_lowercase(), strings);
+        self
+    }
+    pub fn resolve(&self, locale: &str) -> &MaterialStrings {
+        let normalized = locale.replace('_', "-").to_ascii_lowercase();
+        let mut tag = normalized.as_str();
+        loop {
+            if let Some(strings) = self.0.get(tag) {
+                return strings;
+            }
+            let Some((prefix, _)) = tag.rsplit_once('-') else {
+                return builtin(tag);
+            };
+            tag = prefix;
+        }
+    }
+    pub fn install(self, cx: &mut App) {
+        cx.set_global(self);
+        cx.refresh_windows()
+    }
+}
