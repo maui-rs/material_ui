@@ -1,0 +1,34 @@
+[package]
+name = "material_ui_example"
+version = "0.1.0"
+publish = false
+edition = "2024"
+rust-version = "1.97"
+
+[package.metadata.maui]
+org = "rs.maui"
+name = "Material UI Gallery"
+platforms = ["macos", "windows", "linux", "freebsd", "ios", "tvos", "watchos", "android", "ohos", "web", "mp-wechat"]
+icon = "assets/icon.png"
+
+[package.metadata.maui.window]
+width = 760
+height = 820
+
+[dependencies]
+maui = { version = ">=0.9.6", features = ["plugins"] }
+maui_platform = { version = ">=0.9.6" }
+material_ui = { path = ".." }
+
+[build-dependencies]
+maui_build = { version = ">=0.9.6" }
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dev-dependencies]
+maui = { version = ">=0.9.6", features = ["test-support"] }
+maui_platform = { version = ">=0.9.6", features = ["headless-renderer", "text-system"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[profile.dev]
+debug = "limited"
+
+[workspace]
