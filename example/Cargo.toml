@@ -8,7 +8,6 @@ rust-version = "1.97"
 [package.metadata.maui]
 org = "rs.maui"
 name = "Material UI Gallery"
-platforms = ["macos", "windows", "linux", "freebsd", "ios", "tvos", "watchos", "android", "ohos", "web", "mp-wechat"]
 icon = "assets/icon.png"
 
 [package.metadata.maui.window]
