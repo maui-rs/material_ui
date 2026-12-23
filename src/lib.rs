@@ -5,6 +5,7 @@
 //! is optional. The default follows each window's system appearance.
 mod buttons;
 mod chips;
+mod feedback;
 mod icons;
 mod localization;
 mod motion;
@@ -14,6 +15,7 @@ mod theme;
 
 pub use buttons::*;
 pub use chips::*;
+pub use feedback::*;
 pub use icons::*;
 pub use localization::*;
 pub use maui::ui::{Selection, Suggestions, ValueRange};
