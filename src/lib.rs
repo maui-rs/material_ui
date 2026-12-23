@@ -4,6 +4,7 @@
 //! ID, update its value in the callback and notify the view. Installing a theme
 //! is optional. The default follows each window's system appearance.
 mod buttons;
+mod chips;
 mod icons;
 mod localization;
 mod motion;
@@ -12,6 +13,7 @@ mod surfaces;
 mod theme;
 
 pub use buttons::*;
+pub use chips::*;
 pub use icons::*;
 pub use localization::*;
 pub use maui::ui::{Selection, Suggestions, ValueRange};
