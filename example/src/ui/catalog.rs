@@ -102,7 +102,7 @@ impl DataTableSource for PaletteRows {
 }
 
 fn about(w: &mut Window, cx: &mut App) {
-    AboutDialog::new("Material UI Gallery", "1.0.2")
+    AboutDialog::new("Material UI Gallery", "1.0.3")
         .description("Material 3 components built with MAUI.")
         .licenses(LicensePage::new().license("material_ui", include_str!("../../../LICENSE")))
         .show(w, cx)

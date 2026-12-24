@@ -2752,9 +2752,9 @@ dependencies = [
 
 [[package]]
 name = "maui"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0006d53fd2b24c11fb43a954d01f35fcf855e826ce906fdf6e43c4c571f4e16c"
+checksum = "acb9ef0022b2352c80630621e6e617aff7ef748c2dccd5ffcd15d80b757a5d59"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2823,9 +2823,9 @@ dependencies = [
 
 [[package]]
 name = "maui_bench_metrics"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b049aa2a7b501cf98fbedb8151988befebe4643a42c76a9253af3779a03a1478"
+checksum = "60540ea06ba548b4896e67c51760d6ffa8416fa474659bfa0535f715562748b9"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2836,9 +2836,9 @@ dependencies = [
 
 [[package]]
 name = "maui_build"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9d2b54701fec50dc8d58b96b4a575aa198db94caa379642f2522ca66763a4fe"
+checksum = "7d99550d4b9861c5fb67c4b7605957ffabca8e1c0fa13e65e6fdb38126c7c1c2"
 dependencies = [
  "anyhow",
  "cc",
@@ -2858,9 +2858,9 @@ dependencies = [
 
 [[package]]
 name = "maui_foundation"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43ab5a6a1510a0e86a502f15d54573b68badb365767b69b1760b856cc88919fa"
+checksum = "50b2e952bcafb0b227e696397b4123e5e02c508518316c06823409433d01dfb2"
 dependencies = [
  "anyhow",
  "log",
@@ -2872,9 +2872,9 @@ dependencies = [
 
 [[package]]
 name = "maui_macros"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a308bbba3ca291ccc98636d1ed07238d81fc1a4a16c88ee1d59862c536146582"
+checksum = "8d5abfc597dca9370f27efc2fcc57bc0ff59e8ee82ae5cf7df4deb58f14a04cd"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2884,9 +2884,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28b8a9f4d4c3d585d9eca572366558c14cc5845c6e3cb833f86036f625b42080"
+checksum = "d98905f3408cfec5cc002034edaf46d6246fa8159ee71c9cb01ae20d38b0b927"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2913,9 +2913,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_android"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbda4d51eb3b6cf17f9ebb4215dfa09b6a2314fd5ba8bcc1971298a6f7b2ed50"
+checksum = "b544eec8ec8df7c566d16b2cb985502664b157a8d572fe03c14730c1a19a224f"
 dependencies = [
  "libloading",
  "maui_renderer_wgpu",
@@ -2924,9 +2924,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_apple"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f2ca5145681449f2b16c560438ff4410e8d049bb187e4c6cfb9d43dc230d362"
+checksum = "383c2798773a0991b426d1f29dbc74b3c3ef0e23a2566a6cde82a755c2c7e452"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2955,9 +2955,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_ios"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d6544d48990ac2937fa3f08bba7fa29ce1cb7839aa94f7a3a8f709d7bb99942"
+checksum = "11830ebe3ed3175a4f8dc53a059a28b0e7ef82e82fbef1950489cc74ed45b538"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2978,9 +2978,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_linux"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e5e343f9f96751ed253357d46ff7099bd45be3a6aaf413f6417d02f9d7355aa"
+checksum = "1367482e472797540ffd69b65a37fe015f51b77fbf759090f1fcf138fe0655be"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3021,9 +3021,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_macos"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61707c8bffd42fcb44cec19ef1c496849db1e052a494e1146aad50750dacd29a"
+checksum = "cf07d66533fca6f53917ff058d9328f3d6267fd9029c3805aa9aa67fe7c07a47"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -3062,9 +3062,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_mp_wechat"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3756ffc5bfa1ed78c89d139b7556bbb93ebc15adf5a65325ec77f8a9400ed242"
+checksum = "75462db387866a41b4d5f5d240abf009bb23699a407748e6e230493e9e5c59cc"
 dependencies = [
  "anyhow",
  "futures",
@@ -3082,9 +3082,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_ohos"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0bf799455d21b3c61dcf6d08863e58774ed24db8d9d101c49d0605c349ee20b"
+checksum = "e40071137ca88d7171fb5ae6b136ab85ad7004b8be9a53a2331a43f7ff66e7cb"
 dependencies = [
  "libloading",
  "maui_renderer_wgpu",
@@ -3093,9 +3093,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_web"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330e549987539b84a2f36b74bf2e4bea620465a27292d1164054e97ef7181e1d"
+checksum = "52579db100cdd3f2d1975a513e01bd8621cba0e09b2881cba8d7a23c5375e766"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3121,9 +3121,9 @@ dependencies = [
 
 [[package]]
 name = "maui_platform_windows"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d26eadef2a4c30bd43a8f8844085b35695b89e6786292460f475f89be8f8e50"
+checksum = "802e794c061dbfb763c2a9912383fd35f53b916e96e80cb611582fd6b354c58e"
 dependencies = [
  "accesskit",
  "accesskit_windows",
@@ -3164,9 +3164,9 @@ dependencies = [
 
 [[package]]
 name = "maui_renderer_coregraphics"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f17cf0b55df3689c7ca775f40e5bf3546b9a1833d49b5812034886a6cee3a32"
+checksum = "85071b3ba334f976934b231b1655784df3ef35d695e767a07d080c24d3571f9a"
 dependencies = [
  "cc",
  "maui",
@@ -3174,9 +3174,9 @@ dependencies = [
 
 [[package]]
 name = "maui_renderer_d3d11"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5925e283d631bb8a187ea0f8b5300d5edd48100c1bdb1df8d81085351d2acb27"
+checksum = "a99cb4c5d84fe9226d507f1d6548789db53ac18191b8e3e3be72a9152bd3e809"
 dependencies = [
  "anyhow",
  "etagere",
@@ -3190,9 +3190,9 @@ dependencies = [
 
 [[package]]
 name = "maui_renderer_metal"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "868800e9e5f19cbc4994449a464bcc1c3c8fc0ac20ce0f1cc88c79691ba10142"
+checksum = "ef0c45e50d4325e521bcebbe8b2aad4bb7d0512f21daee765c3150680983c81d"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3213,18 +3213,18 @@ dependencies = [
 
 [[package]]
 name = "maui_renderer_webgl"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d937108c5df0c319f68a5e3f8868a47153ba008c8e05180a2610eede8857a6cf"
+checksum = "b8a2a174bdfc39941450b3523442a0579f476411a446606a9bb9206c84573e59"
 dependencies = [
  "maui",
 ]
 
 [[package]]
 name = "maui_renderer_wgpu"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0dcbbe4a07b1c802bea7865c32241c4a030bc784c0062c2fbe8fc16199deabd2"
+checksum = "b589cf58e8414a990dc53a29ad2db385d33f4c5ac0af00827a917473cf24df63"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -3252,9 +3252,9 @@ dependencies = [
 
 [[package]]
 name = "maui_scheduler"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7cd1d54c3916515ad5f7ade2595e93cc2324b76bdca4dafc596f0ff5ee012bb"
+checksum = "41a44e7479d40b4de86af45118b85afc56870351dac78db38506fc01d7d9e771"
 dependencies = [
  "async-task",
  "backtrace",
@@ -3270,9 +3270,9 @@ dependencies = [
 
 [[package]]
 name = "maui_sum_tree"
-version = "0.9.9"
+version = "0.9.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "da321bda626a112410b5788a7b68b1224a4b60b699b0e38b5cd5018fe166a1dd"
+checksum = "b31bf567f8fbe678e21d4344a37f3d9dbb9650bd1a066f4ec3447436fbba8d8e"
 dependencies = [
  "heapless",
 ]

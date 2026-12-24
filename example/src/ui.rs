@@ -90,7 +90,7 @@ fn heading(title: &'static str, level: usize, style: TypeStyle) -> impl IntoElem
 fn notice(message: impl Into<maui::SharedString>, w: &mut Window, cx: &mut App) {
     w.clear_notices();
     Snackbar::new("feedback", message)
-        .action("Close", |_, _, _| {})
+        .close_icon(true)
         .show(w, cx)
         .detach()
 }
@@ -210,9 +210,12 @@ impl Render for Gallery {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = Theme::current(w, cx);
         let width = f32::from(w.fully_visible_bounds().size.width);
-        let rail = width >= 600.;
+        let navigation = NavigationBreakpoints {
+            wide: 1500.,
+            wide_layout: NavigationLayout::ExpandedRail,
+            ..Default::default()
+        };
         let wide = width >= TWO_COLUMNS;
-        let expanded = width >= 1500.;
         let labels = Screen::ALL.map(Screen::label);
         let icons = Screen::ALL.map(Screen::icons);
         let select = cx.processor(|s, i: usize, w, cx| {
@@ -220,36 +223,26 @@ impl Render for Gallery {
             w.clear_notices();
             cx.notify()
         });
-        let page = Scaffold::new().app_bar(self.app_bar(t, cx));
-        let page = if rail {
-            page.sidebar(
-                NavigationRail::new("gallery-rail", labels, self.screen as usize, select)
-                    .icon_pairs(icons)
-                    .expanded(expanded)
-                    .label("Gallery"),
-            )
-        } else {
-            page.navigation(
-                NavigationBar::new("gallery-bar", labels, self.screen as usize, select)
+        let page = Scaffold::new()
+            .app_bar(self.app_bar(t, cx))
+            .navigation_breakpoints(navigation)
+            .adaptive_navigation(
+                NavigationBar::new("gallery-navigation", labels, self.screen as usize, select)
                     .icon_pairs(icons)
                     .label("Gallery"),
-            )
-        };
-        let body_width = if rail {
-            width - NavigationRail::width(expanded)
-        } else {
-            width
-        };
-        let content = match self.screen {
-            Screen::Components => self.components(t, wide, body_width, cx),
-            Screen::Color => foundations::colors(t, body_width),
-            Screen::Typography => self.typography(t, body_width, cx),
-            Screen::Elevation => foundations::elevation(t, body_width),
-        };
+            );
+        let body_width = width - navigation.layout(px(width)).sidebar_width(&t);
+        let screen = self.screen;
         page.child(PageTransition::new(
             "gallery-page",
-            self.screen as usize,
-            content,
+            screen as usize,
+            cx,
+            move |s, cx| match screen {
+                Screen::Components => s.components(t, wide, body_width, cx),
+                Screen::Color => foundations::colors(t, body_width),
+                Screen::Typography => s.typography(t, body_width, cx),
+                Screen::Elevation => foundations::elevation(t, body_width),
+            },
         ))
     }
 }

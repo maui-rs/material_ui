@@ -15,16 +15,16 @@ width = 1180
 height = 860
 
 [dependencies]
-maui = { version = ">=0.9.9", features = ["plugins"] }
-maui_platform = { version = ">=0.9.9" }
+maui = { version = ">=0.9.10", features = ["plugins"] }
+maui_platform = { version = ">=0.9.10" }
 material_ui = { path = ".." }
 
 [build-dependencies]
-maui_build = { version = ">=0.9.9" }
+maui_build = { version = ">=0.9.10" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dev-dependencies]
-maui = { version = ">=0.9.9", features = ["test-support"] }
-maui_platform = { version = ">=0.9.9", features = ["headless-renderer", "text-system"] }
+maui = { version = ">=0.9.10", features = ["test-support"] }
+maui_platform = { version = ">=0.9.10", features = ["headless-renderer", "text-system"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [profile.dev]
