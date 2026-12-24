@@ -14,7 +14,7 @@ maui add material_ui
 
 ## Gallery
 
-Explore the component gallery, color roles, type scale and elevation levels. The
+Open the [interactive gallery](https://maui.rs/docs/examples) to explore components, color roles, typography and elevation. The
 list button in the app bar jumps to any of the six component groups. Tap the
 info button beside a sample to see which Rust types it uses. On wide screens
 the two columns scroll independently.
@@ -30,6 +30,13 @@ maui run
 
 | Goal | API |
 | --- | --- |
+| Validate without submitting | Call `FormState::validate_field` for one field or `FormState::validate` for the whole form. |
+| Load suggestions | Use `Autocomplete::try_remote` for an input or `SearchAnchor::remote` for a search page. Both handle loading, errors and retries. |
+| Customize an input | Wrap a control with `InputDecoration::wrap`. A remote autocomplete accepts separate `.editor(...)` and `.container(...)` builders. |
+| Select text across paragraphs | Add nested text to `SelectionArea`. A long press selects a word. Drag to extend the selection. |
+| Group drawer items | Use `.section(index, title)`, `.divider(index)` or `.before(index, child)`. Only destinations count toward the selected index. |
+| Adapt a switch to the host | Use `Switch::adaptive` or `SwitchListTile::adaptive` for an Apple-style switch on iOS and macOS, including in a browser. |
+| Keep an action available | A `Snackbar` with an action stays open by default. Set `.timeout(...)` to dismiss it automatically. |
 | Share ink effects | Wrap `InkResponse` and `InkWell` in `Material::new(id)`. A response can spread to the surface edge. A well clips to its own shape. |
 | Style a group of controls | Return a background and foreground from `WidgetStateProperty::resolve_with` and apply it with `.scope(child)`. |
 | Open a search page | Use `SearchAnchor::full_screen(true)`. Selecting or submitting commits the query. Going back discards the draft. |
@@ -39,7 +46,11 @@ maui run
 
 ## Motion
 
-`ScrollView` and `ListView` default to `ScrollbarVisibility::Auto`. Scrolling or moving the pointer to the edge shows the thumb. After 650 ms of inactivity it fades out over 220 ms. It stays visible during a drag. Use `.scrollbar(ScrollbarVisibility::Always)` to keep it visible, or choose `System` or `Hidden`.
+Use `PageTransition::new(id, key, cx, move |view, cx| ...)` to animate a change of page. Capture the page key in the closure so the outgoing page keeps its own content until the transition ends. Use `PageTransition::builder` for direct access to the window and application.
+
+`TabController::select` animates across any number of tabs. `jump_to` changes pages immediately. If every tab is disabled, `active_index()` returns `None`.
+
+`ScrollView` and `ListView` default to `ScrollbarVisibility::Auto`. Scrolling or moving the pointer to the edge shows the thumb. After 650 ms of inactivity it fades out over 220 ms. It stays visible during a drag. Use `.scrollbar(ScrollbarVisibility::Always)` to keep it visible, or choose `System` or `Hidden`. Set `ScrollbarTheme.hovered` and `ScrollbarTheme.dragged` to customize the colors and thickness for each state.
 
 `BottomSheet::show`, `Drawer::show`, `Menu::show`, `Dialog::show`, `Snackbar::show` and `Navigator::push` handle entrance and exit automatically. Results arrive immediately on dismissal. The surface stays mounted until the exit finishes. Removing a component directly from the view tree ends its animation.
 

@@ -1,3 +1,23 @@
+## 1.0.3
+
+- Snackbars stay above the keyboard and navigation bar. Added swipe dismissal and close reasons.
+- Local themes merge individual properties. Dialogs, menus and pickers inherit local settings.
+- High contrast improves text and focus visibility on interactive surfaces.
+- Page transitions animate both pages, reverse smoothly and respect reduced motion.
+- Tabs follow swipes and move to the nearest available tab when the current one is disabled.
+- Drawers open from either edge and accept section titles, dividers and custom content.
+- Added persistent bottom sheets, navigation breakpoints and floating button positions.
+- Collapsing app bars support a bottom slot, stretch and parallax scrolling.
+- Text fields support floating labels, automatic height and selection magnifiers. Forms can validate a single field.
+- Custom editors can reuse field decoration. Remote autocomplete supports custom editors and layouts.
+- Search and autocomplete support asynchronous results, loading, retry and empty states.
+- Date and time pickers adapt to large text and narrow screens. Added input modes, date limits and minute intervals.
+- Added three-state checkboxes, adaptive switches, single-choice chips and slider value labels.
+- Tooltips support manual control and rich content. Segmented buttons can show per-option hints.
+- Tables support selection across pages, custom row heights and page sizes.
+- Reordering keeps scrolling at the edge. Lists support variable heights and horizontal scrollbars.
+- Scrollbar colors and thickness can change on hover and drag.
+
 ## 1.0.2
 
 - Explore components, colors, typography and elevation in the Material 3 gallery.
