@@ -883,3 +883,53 @@ fn collapsing_title_tracks_the_scroll_without_jumping_between_rows(cx: &mut Test
     assert_eq!(previous.0, 84.);
     assert!(bottom - previous.1 > 40.);
 }
+
+#[maui::test]
+fn vetoed_sheet_drag_springs_back_and_can_be_dismissed_later(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc};
+    let (_, cx) = cx.add_window_view(|_, _| Screen);
+    cx.simulate_resize(size(px(400.), px(800.)));
+    cx.simulate_accessibility_activation();
+    let requests = Rc::new(Cell::new(0));
+    let count = requests.clone();
+    cx.update(|w, cx| {
+        BottomSheet::show(w, cx, move |reply: ui::Response<()>, _, _| {
+            let count = count.clone();
+            reply.on_dismiss_request(move || {
+                count.set(count.get() + 1);
+                count.get() > 1
+            });
+            BottomSheet::new("guarded", "Actions", move |w, _| {
+                reply.dismiss(w);
+            })
+            .detents([0.4, 0.8])
+            .dismiss_outside(false)
+            .child(Button::new("item", "Item").on_click(|_, _, _| {}))
+        })
+        .detach()
+    });
+    frame(cx, 0);
+    frame(cx, 1000);
+    let home = sheet_y(cx);
+    cx.simulate_click(point(px(100.), px(80.)), Modifiers::none());
+    frame(cx, 16);
+    assert_eq!(requests.get(), 0);
+    let at = |y| point(px(200.), px(y));
+    cx.simulate_mouse_down(at(500.), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(710.), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(at(710.), MouseButton::Left, Modifiers::none());
+    frame(cx, 0);
+    assert_eq!(requests.get(), 1);
+    let released = sheet_y(cx);
+    assert!(released > home + 150.);
+    frame(cx, 80);
+    let settling = sheet_y(cx);
+    assert!(home < settling && settling < released);
+    frame(cx, 1000);
+    assert_eq!(sheet_y(cx), home);
+    cx.simulate_keystrokes("escape");
+    frame(cx, 0);
+    frame(cx, 1000);
+    assert_eq!(requests.get(), 2);
+    assert!(position(cx, "Actions").is_none());
+}

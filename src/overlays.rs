@@ -2,6 +2,9 @@ use super::*;
 use maui::{Pixels, Point};
 use std::time::Duration;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct DialogBodyWidth(pub maui::Pixels);
+
 /// Mount conditionally. Both Escape and system back request dismissal.
 #[derive(maui::IntoElement)]
 pub struct Dialog {
@@ -12,6 +15,8 @@ pub struct Dialog {
     actions: Vec<AnyElement>,
     dismiss: Dismiss,
     outside: bool,
+    full_screen: bool,
+    motion: Option<MotionScheme>,
 }
 parent!(Dialog);
 impl Dialog {
@@ -28,7 +33,17 @@ impl Dialog {
             actions: Vec::new(),
             dismiss: Box::new(dismiss),
             outside: true,
+            full_screen: false,
+            motion: None,
         }
+    }
+    pub fn full_screen(mut self, enabled: bool) -> Self {
+        self.full_screen = enabled;
+        self
+    }
+    pub fn motion(mut self, motion: MotionScheme) -> Self {
+        self.motion = Some(motion);
+        self
     }
     /// Add the dialog's main message as screen-reader accessible text.
     /// Use child for custom content such as form controls.
@@ -46,19 +61,31 @@ impl Dialog {
 }
 impl RenderOnce for Dialog {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = Theme::current(w, cx);
+        let mut t = Theme::current(w, cx);
+        t.motion = t.motion.resolve(self.motion);
         let c = t.colors;
         let size = w.fully_visible_bounds().size;
         let width =
             (size.width - px(32.)).clamp(px(1.), px(t.dialogs.max_width.unwrap_or(440.).max(1.)));
         let height = (size.height - px(32.)).max(px(1.));
+        let padding = if width < px(340.) { px(12.) } else { px(24.) };
+        let body = DialogBodyWidth(
+            ((if self.full_screen { size.width } else { width }) - padding * 2.).max(px(1.)),
+        );
         let panel = column()
             .w(width)
             .max_h(height)
             .bg(t.dialogs.background.unwrap_or(c.surface_container_high))
             .text_color(c.on_surface)
-            .rounded(px(t.dialogs.radius.unwrap_or(t.corners.extra_large)))
-            .p(px(24.))
+            .rounded(px(if self.full_screen {
+                0.
+            } else {
+                t.dialogs.radius.unwrap_or(t.corners.extra_large)
+            }))
+            .when(self.full_screen, |el| {
+                el.w(size.width).h(size.height).max_h(size.height)
+            })
+            .p(padding)
             .gap(px(16.))
             .when(t.elevation, |el| el.shadow_lg())
             .child(
@@ -68,17 +95,25 @@ impl RenderOnce for Dialog {
             )
             .child(
                 column()
+                    .when(self.full_screen, |el| el.flex_1())
                     .id("body")
                     .min_h_0()
                     .gap(px(8.))
                     .overflow_y_scroll()
                     .text_color(c.on_surface_variant)
                     .type_style(t.typography.body_large)
-                    .children(self.children),
+                    .children(
+                        self.children
+                            .into_iter()
+                            .map(|child| ui::scope(body, child)),
+                    ),
             )
             .when(!self.actions.is_empty(), |el| {
                 el.child(
                     row()
+                        .id("dialog-actions")
+                        .max_h(size.height * 0.4)
+                        .overflow_y_scroll()
                         .flex_wrap()
                         .justify_end()
                         .gap(px(8.))
@@ -108,6 +143,7 @@ pub struct BottomSheet {
     stops: Vec<f32>,
     motion: Option<MotionScheme>,
     drag: bool,
+    outside: bool,
     id: ElementId,
     label: SharedString,
     children: Vec<AnyElement>,
@@ -148,6 +184,10 @@ impl BottomSheet {
         self.stops.dedup();
         self
     }
+    pub fn dismiss_outside(mut self, value: bool) -> Self {
+        self.outside = value;
+        self
+    }
     pub fn draggable(mut self, enabled: bool) -> Self {
         self.drag = enabled;
         self
@@ -164,6 +204,7 @@ impl BottomSheet {
             stops: vec![],
             motion: None,
             drag: true,
+            outside: true,
             dismiss: Box::new(dismiss),
         }
     }
@@ -238,7 +279,7 @@ impl BottomSheet {
         let inner = scroll.clone();
         let panel = column()
             .relative()
-            .w(size.width.min(px(640.)))
+            .w(size.width.min(px(t.sheets.max_width.unwrap_or(640.))))
             .max_h(if height.is_some() {
                 size.height
             } else {
@@ -334,9 +375,9 @@ impl BottomSheet {
                     },
                 ))
             })
-            .bg(c.surface_container)
+            .bg(t.sheets.background.unwrap_or(c.surface_container))
             .text_color(c.on_surface)
-            .rounded_t(px(t.corners.extra_large))
+            .rounded_t(px(t.sheets.radius.unwrap_or(t.corners.extra_large)))
             .p(px(20.))
             .gap(px(12.))
             .when(self.drag, |el| {
@@ -352,7 +393,8 @@ impl BottomSheet {
                     .children(self.children),
             );
         let modal = ui::Modal::new(self.id, self.label, panel, move |w, cx| dismiss(w, cx))
-            .placement(ui::ModalPlacement::Bottom);
+            .placement(ui::ModalPlacement::Bottom)
+            .dismiss_outside(self.outside);
         frame.apply(modal, t, motion, maui::point(0., 1.))
     }
 }
@@ -421,7 +463,7 @@ impl RenderOnce for Menu {
                 .max_w(size.width)
                 .max_h(size.height)
                 .overflow_y_scroll()
-                .bg(c.surface_container_high)
+                .bg(t.menus.background.unwrap_or(c.surface_container_high))
                 .p(px(4.))
                 .rounded(px(t.corners.small))
                 .when(t.elevation, |el| el.shadow_md())
@@ -488,18 +530,69 @@ pub enum TooltipTrigger {
     Hover,
     LongPress,
     Tap,
+    Manual,
 }
 #[derive(Default)]
 struct TipState {
     visible: bool,
     timer: Option<maui::Task<()>>,
 }
+#[derive(Default)]
+struct ActiveTips(std::collections::HashMap<maui::WindowId, maui::WeakEntity<TipState>>);
+impl maui::Global for ActiveTips {}
+fn hide_tip(state: &maui::Entity<TipState>, delay: Duration, cx: &mut App) {
+    state.update(cx, |s, cx| {
+        if delay.is_zero() || !s.visible {
+            *s = TipState::default();
+            cx.notify();
+        } else {
+            s.timer = Some(cx.spawn(async move |weak, cx| {
+                cx.background_executor().timer(delay).await;
+                let _ = weak.update(cx, |s, cx| {
+                    s.visible = false;
+                    cx.notify()
+                });
+            }));
+        }
+    })
+}
+#[derive(Default, Clone)]
+pub struct TooltipController(Rc<std::cell::RefCell<Option<maui::WeakEntity<TipState>>>>);
+impl TooltipController {
+    pub fn show(&self, w: &mut Window, cx: &mut App) {
+        if let Some(state) = self.0.borrow().as_ref().and_then(|s| s.upgrade()) {
+            show_tip(
+                &state,
+                Duration::ZERO,
+                None,
+                w.window_handle().window_id(),
+                cx,
+            )
+        }
+    }
+    pub fn hide(&self, cx: &mut App) {
+        if let Some(state) = self.0.borrow().as_ref().and_then(|s| s.upgrade()) {
+            hide_tip(&state, Duration::ZERO, cx)
+        }
+    }
+}
 fn show_tip(
     state: &maui::Entity<TipState>,
     delay: Duration,
     duration: Option<Duration>,
+    window: maui::WindowId,
     cx: &mut App,
 ) {
+    let tips = cx.default_global::<ActiveTips>();
+    tips.0.retain(|_, state| state.upgrade().is_some());
+    if let Some(old) = tips
+        .0
+        .insert(window, state.downgrade())
+        .and_then(|s| s.upgrade())
+        && old != *state
+    {
+        hide_tip(&old, Duration::ZERO, cx);
+    }
     state.update(cx, |s, cx| {
         s.timer = Some(cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(delay).await;
@@ -528,7 +621,11 @@ pub struct Tooltip {
     id: ElementId,
     label: SharedString,
     content: AnyElement,
-    delay: Duration,
+    delay: Option<Duration>,
+    exit_delay: Duration,
+    cover_parent: bool,
+    controller: Option<TooltipController>,
+    rich: Option<(AnyElement, f32, f32)>,
     duration: Option<Duration>,
     above: bool,
     trigger: TooltipTrigger,
@@ -543,18 +640,41 @@ impl Tooltip {
             id: id.into(),
             label: label.into(),
             content: content.into_any_element(),
-            delay: Duration::from_millis(500),
+            delay: None,
+            exit_delay: Duration::ZERO,
+            cover_parent: false,
+            controller: None,
+            rich: None,
             duration: None,
             above: false,
             trigger: Default::default(),
         }
     }
+    /// Anchor a hint to a pressable that already owns its layout and focus.
+    pub(crate) fn for_parent(label: SharedString) -> Self {
+        Self {
+            cover_parent: true,
+            ..Self::new("choice-hint", label, div())
+        }
+    }
     pub fn delay(mut self, d: Duration) -> Self {
-        self.delay = d;
+        self.delay = Some(d);
         self
     }
     pub fn duration(mut self, d: Duration) -> Self {
         self.duration = Some(d);
+        self
+    }
+    pub fn controller(mut self, controller: &TooltipController) -> Self {
+        self.controller = Some(controller.clone());
+        self
+    }
+    pub fn exit_delay(mut self, delay: Duration) -> Self {
+        self.exit_delay = delay;
+        self
+    }
+    pub fn rich(mut self, content: impl IntoElement, width: f32, height: f32) -> Self {
+        self.rich = Some((content.into_any_element(), width.max(1.), height.max(1.)));
         self
     }
     pub fn prefer_above(mut self, above: bool) -> Self {
@@ -570,30 +690,57 @@ impl RenderOnce for Tooltip {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let state = w.use_keyed_state((self.id.clone(), "tip"), cx, |_, _| TipState::default());
         let t = Theme::current(w, cx);
+        if t.tooltips.visible == Some(false) {
+            return self.content;
+        }
+        if let Some(c) = self.controller {
+            *c.0.borrow_mut() = Some(state.downgrade())
+        }
+        let delay = self
+            .delay
+            .or(t.tooltips.delay)
+            .unwrap_or(Duration::from_millis(500));
+        let id = w.window_handle().window_id();
         let visible = state.read(cx).visible;
         let opacity = t
             .motion
             .state((self.id.clone(), "tip-visibility"), visible, w, cx);
-        let mut root = div()
-            .id(self.id)
-            .relative()
-            .aria_description(self.label.clone());
-        let duration = Some(self.duration.unwrap_or(Duration::from_millis(1500)));
+        let mut root = div().id(self.id.clone()).when_else(
+            self.cover_parent,
+            |el| el.absolute().top_0().left_0().size_full(),
+            |el| el.relative().aria_description(self.label.clone()),
+        );
+        let duration = Some(
+            self.duration
+                .or(t.tooltips.duration)
+                .unwrap_or(Duration::from_millis(1500)),
+        );
         if matches!(
             self.trigger,
             TooltipTrigger::Hover | TooltipTrigger::HoverAndLongPress
         ) {
             let hover = state.clone();
-            root = root.on_hover(move |over, _, cx| {
-                if *over {
-                    show_tip(&hover, self.delay, self.duration, cx)
-                } else {
-                    hover.update(cx, |s, cx| {
-                        *s = TipState::default();
-                        cx.notify()
-                    })
-                }
+            let focus = w.use_keyed_state((self.id.clone(), "tip-focus"), cx, |_, cx| {
+                (cx.focus_handle(), false)
             });
+            let inside = focus.read(cx).0.contains_focused(w, cx);
+            if focus.read(cx).1 != inside {
+                focus.update(cx, |s, _| s.1 = inside);
+                if inside && !w.last_input_was_touch() {
+                    show_tip(&state, delay, None, id, cx)
+                } else if !inside {
+                    hide_tip(&state, self.exit_delay, cx)
+                }
+            }
+            root = root
+                .track_focus(&focus.read(cx).0)
+                .on_hover(move |over, _, cx| {
+                    if *over {
+                        show_tip(&hover, delay, self.duration.or(t.tooltips.duration), id, cx)
+                    } else {
+                        hide_tip(&hover, self.exit_delay, cx)
+                    }
+                });
         }
         if matches!(
             self.trigger,
@@ -601,13 +748,13 @@ impl RenderOnce for Tooltip {
         ) {
             let press = state.clone();
             root = root.child(ui::long_press_region(move |_, cx| {
-                show_tip(&press, Duration::ZERO, duration, cx)
+                show_tip(&press, Duration::ZERO, duration, id, cx)
             }));
         }
         if self.trigger == TooltipTrigger::Tap {
             let tap = state.clone();
             root = root.on_mouse_down(maui::MouseButton::Left, move |_, _, cx| {
-                show_tip(&tap, Duration::ZERO, duration, cx)
+                show_tip(&tap, Duration::ZERO, duration, id, cx)
             })
         }
         root.child(self.content)
@@ -622,6 +769,10 @@ impl RenderOnce for Tooltip {
                     + 24.)
                     .min(320.)
                     .min(f32::from(w.fully_visible_bounds().size.width));
+                let (width, height) = self
+                    .rich
+                    .as_ref()
+                    .map_or((width, style.line_height + 14.), |(_, w, h)| (*w, *h));
                 let tip = center()
                     .id("tooltip")
                     .opacity(opacity)
@@ -632,11 +783,16 @@ impl RenderOnce for Tooltip {
                     .size_full()
                     .px(px(10.))
                     .rounded(px(t.corners.small))
-                    .bg(t.colors.inverse_surface)
-                    .text_color(t.colors.inverse_on_surface)
-                    .child(self.label);
+                    .bg(t.tooltips.background.unwrap_or(t.colors.inverse_surface))
+                    .text_color(t.tooltips.foreground.unwrap_or(t.colors.inverse_on_surface))
+                    .child(
+                        self.rich
+                            .map(|v| v.0)
+                            .unwrap_or_else(|| self.label.into_any_element()),
+                    );
                 el.child(
-                    ui::dropdown(px(style.line_height + 14.), tip)
+                    ui::dropdown(px(height), tip)
+                        .allow_overlap(true)
                         .above(self.above)
                         .width(px(width))
                         .on_dismiss(move |_, cx| {
@@ -647,6 +803,7 @@ impl RenderOnce for Tooltip {
                         }),
                 )
             })
+            .into_any_element()
     }
 }
 
@@ -659,6 +816,10 @@ pub struct Snackbar {
     text: SharedString,
     action: Option<SnackbarAction>,
     timeout: Option<(Duration, WindowCallback)>,
+    persistent: Option<bool>,
+    close_icon: bool,
+    swipe: bool,
+    dismiss: Option<Change<SnackbarClosedReason>>,
 }
 struct Timer {
     _task: maui::Task<()>,
@@ -671,6 +832,10 @@ impl Snackbar {
             frame: None,
             action: None,
             timeout: None,
+            persistent: None,
+            close_icon: false,
+            swipe: true,
+            dismiss: None,
         }
     }
     pub fn action(
@@ -679,6 +844,19 @@ impl Snackbar {
         f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((label.into(), Rc::new(f)));
+        self
+    }
+    /// An action keeps a queued notice available unless a timeout was set.
+    pub fn persistent(mut self, value: bool) -> Self {
+        self.persistent = Some(value);
+        self
+    }
+    pub fn close_icon(mut self, show: bool) -> Self {
+        self.close_icon = show;
+        self
+    }
+    pub fn swipe_to_dismiss(mut self, enabled: bool) -> Self {
+        self.swipe = enabled;
         self
     }
     /// Removing the snackbar cancels its timer. Use a new ID for a new notification.
@@ -711,7 +889,46 @@ impl RenderOnce for Snackbar {
             exiting: false,
         });
         let progress = frame.progress.clamp(0., 1.);
+        let offset = w.use_keyed_state((self.id.clone(), "swipe"), cx, |_, _| 0f32);
+        let dx = *offset.read(cx);
+        let shift = ui::spring_value(
+            (self.id.clone(), "swipe-back"),
+            dx,
+            t.motion.spring(t.motion.spatial).filter(|_| dx == 0.),
+            w,
+            cx,
+        );
+        let drag = self
+            .dismiss
+            .clone()
+            .filter(|_| self.swipe && !frame.exiting)
+            .map(|dismiss| {
+                ui::drag_region(
+                    (self.id.clone(), "swipe"),
+                    w,
+                    cx,
+                    |_, _| Some(maui::DragConstraint::Axis(maui::Axis::Horizontal)),
+                    move |e, b, w, cx| {
+                        let dx = f32::from(e.position.x - e.start_position.x);
+                        offset.update(cx, |v, cx| {
+                            *v = if e.phase == maui::TouchPhase::Moved {
+                                dx
+                            } else {
+                                0.
+                            };
+                            cx.notify()
+                        });
+                        if e.phase == maui::TouchPhase::Ended
+                            && dx.abs() > f32::from(b.size.width) * 0.35
+                        {
+                            dismiss(SnackbarClosedReason::Swipe, w, cx)
+                        }
+                    },
+                )
+            });
         row()
+            .left(px(shift))
+            .children(drag)
             .id(self.id)
             .relative()
             .top(px(48. * t.motion.surface.travel(0.4) * (1. - progress)))
@@ -726,10 +943,16 @@ impl RenderOnce for Snackbar {
             .py(px(6.))
             .rounded(px(t.corners.small))
             .type_style(t.typography.label_large)
-            .bg(c.inverse_surface)
-            .text_color(c.inverse_on_surface)
+            .bg(t.snackbars.background.unwrap_or(c.inverse_surface))
+            .text_color(t.snackbars.foreground.unwrap_or(c.inverse_on_surface))
             .when(t.elevation, |el| el.shadow_md())
             .child(self.text)
+            .when_some(self.dismiss.filter(|_| self.close_icon), |row, dismiss| {
+                row.child(
+                    IconButton::new("close", MaterialStrings::current(w, cx).close, Icon::Close)
+                        .on_click(move |_, w, cx| dismiss(SnackbarClosedReason::Close, w, cx)),
+                )
+            })
             .when_some(self.action, |el, (text, f)| {
                 el.child(
                     target(
@@ -740,7 +963,7 @@ impl RenderOnce for Snackbar {
                             false,
                             move |e, w, cx| f(e, w, cx),
                         ),
-                        c.inverse_primary,
+                        t.snackbars.action.unwrap_or(c.inverse_primary),
                         maui::transparent_black(),
                         false,
                         t,
@@ -791,13 +1014,31 @@ impl Dialog {
         valid: impl Fn(&T) -> bool + 'static,
         picker: impl Fn(T, Box<dyn Fn(T, &mut Window, &mut App)>) -> E + 'static,
     ) -> ui::Presentation<T> {
+        Self::pick_mapped(
+            title,
+            initial,
+            w,
+            cx,
+            move |v| valid(v).then(|| v.clone()),
+            picker,
+        )
+    }
+    /// A draft can contain incomplete input. Only a successfully parsed result can be confirmed.
+    pub fn pick_mapped<T: Clone + 'static, R: 'static, E: IntoElement>(
+        title: impl Into<SharedString>,
+        initial: T,
+        w: &mut Window,
+        cx: &mut App,
+        parse: impl Fn(&T) -> Option<R> + 'static,
+        picker: impl Fn(T, Box<dyn Fn(T, &mut Window, &mut App)>) -> E + 'static,
+    ) -> ui::Presentation<R> {
         let title = title.into();
-        let valid = Rc::new(valid);
+        let valid = Rc::new(parse);
         Self::show(w, cx, move |answer, w, cx| {
             let valid = valid.clone();
             let strings = *MaterialStrings::current(w, cx);
             let draft = w.use_state(cx, |_, _| initial.clone());
-            let enabled = valid(draft.read(cx));
+            let enabled = valid(draft.read(cx)).is_some();
             let edit = draft.clone();
             let content = picker(
                 draft.read(cx).clone(),
@@ -825,8 +1066,8 @@ impl Dialog {
                 Button::new("confirm", strings.confirm)
                     .disabled(!enabled)
                     .on_click(move |_, w, cx| {
-                        if valid(draft.read(cx)) {
-                            answer.finish(draft.read(cx).clone(), w);
+                        if let Some(value) = valid(draft.read(cx)) {
+                            answer.finish(value, w);
                         }
                     }),
             )
@@ -849,7 +1090,12 @@ impl Dialog {
     ) -> ui::Presentation<T> {
         w.present_surface(cx, move |answer, w, cx| {
             let mut dialog = build(answer.clone(), w, cx);
-            dialog.frame = Some(Theme::current(w, cx).motion.transient(&answer, w, cx));
+            dialog.frame = Some(
+                Theme::current(w, cx)
+                    .motion
+                    .resolve(dialog.motion)
+                    .transient(&answer, w, cx),
+            );
             dialog
         })
     }
@@ -894,40 +1140,76 @@ impl Confirmation {
         })
     }
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnackbarClosedReason {
+    Action,
+    Timeout,
+    Close,
+    Swipe,
+}
+
 impl Snackbar {
-    /// Enqueue an announcement. Resolves to `Some(true)` when its action runs,
-    /// `Some(false)` on timeout or `None` if the queue is cleared.
     pub fn show(self, w: &mut Window, cx: &mut App) -> ui::Presentation<bool> {
-        let delay = self
-            .timeout
-            .as_ref()
-            .map_or(Duration::from_secs(4), |(d, _)| *d);
+        self.enqueue(w, cx, |reason| reason == SnackbarClosedReason::Action)
+    }
+    /// Cleared or replaced notifications resolve to None.
+    pub fn show_with_reason(
+        self,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<SnackbarClosedReason> {
+        self.enqueue(w, cx, |x| x)
+    }
+    fn enqueue<T: 'static>(
+        self,
+        w: &mut Window,
+        cx: &mut App,
+        map: fn(SnackbarClosedReason) -> T,
+    ) -> ui::Presentation<T> {
+        let persistent = self
+            .persistent
+            .unwrap_or(self.action.is_some() && self.timeout.is_none());
         w.enqueue_notice(cx, move |done, w, cx| {
-            let timeout = done.clone();
-            let mut bar = Self::new(self.id.clone(), self.text.clone());
-            bar.frame = Some(Theme::current(w, cx).motion.transient(&done, w, cx));
-            let on_timeout = self.timeout.as_ref().map(|(_, f)| f.clone());
-            bar = bar.timeout(delay, move |w, cx| {
-                if timeout.finish(false, w)
-                    && let Some(f) = &on_timeout
-                {
-                    f(w, cx);
-                }
-            });
+            let theme = Theme::current(w, cx);
+            let delay = self
+                .timeout
+                .as_ref()
+                .map(|(d, _)| *d)
+                .or(theme.snackbars.duration)
+                .unwrap_or(Duration::from_secs(4));
+            let mut bar = Self::new(self.id.clone(), self.text.clone())
+                .close_icon(self.close_icon)
+                .swipe_to_dismiss(self.swipe);
+            bar.frame = Some(theme.motion.transient(&done, w, cx));
+            let close = done.clone();
+            bar.dismiss = Some(Rc::new(move |reason, w, _| {
+                close.finish(map(reason), w);
+            }));
+            if !persistent {
+                let timeout = done.clone();
+                let on_timeout = self.timeout.as_ref().map(|(_, f)| f.clone());
+                bar = bar.timeout(delay, move |w, cx| {
+                    if timeout.finish(map(SnackbarClosedReason::Timeout), w)
+                        && let Some(f) = &on_timeout
+                    {
+                        f(w, cx);
+                    }
+                });
+            }
             if let Some((text, f)) = &self.action {
                 let action = f.clone();
                 bar = bar.action(text.clone(), move |e, w, cx| {
-                    if done.finish(true, w) {
+                    if done.finish(map(SnackbarClosedReason::Action), w) {
                         action(e, w, cx)
                     }
-                })
+                });
             }
-            let bounds = w.fully_visible_bounds();
+            let bounds = w.notice_bounds();
             center()
                 .absolute()
-                .left(bounds.left())
+                .left(bounds.left() - w.layout_viewport_bounds().left())
                 .w(bounds.size.width)
-                .bottom(w.viewport_size().height - bounds.bottom() + px(12.))
+                .bottom(w.layout_viewport_bounds().bottom() - bounds.bottom() + px(12.))
                 .child(bar)
         })
     }
@@ -1033,5 +1315,23 @@ impl AboutDialog {
                     }),
             )
         })
+    }
+}
+
+/// A list entry which builds an About dialog on demand.
+#[derive(maui::IntoElement)]
+pub struct AboutListTile(ListTile);
+impl AboutListTile {
+    pub fn new(
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        dialog: impl Fn() -> AboutDialog + 'static,
+    ) -> Self {
+        Self(ListTile::new(id, label).on_click(move |_, w, cx| dialog().show(w, cx).detach()))
+    }
+}
+impl RenderOnce for AboutListTile {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        self.0
     }
 }

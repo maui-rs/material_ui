@@ -1,17 +1,62 @@
 use super::*;
 use maui::{Entity, Keystroke, ScrollHandle, point};
 
+/// Imperative access to the current menu. Keep one controller per anchor.
+#[derive(Clone, Default)]
+pub struct MenuController(Rc<std::cell::RefCell<Option<Change<bool>>>>);
+impl MenuController {
+    pub(crate) fn bind(&self, change: impl Fn(bool, &mut Window, &mut App) + 'static) {
+        *self.0.borrow_mut() = Some(Rc::new(change))
+    }
+    fn set(&self, open: bool, w: &mut Window, cx: &mut App) {
+        let handler = self.0.borrow().clone();
+        if let Some(handler) = handler {
+            handler(open, w, cx)
+        }
+    }
+    pub fn open(&self, w: &mut Window, cx: &mut App) {
+        self.set(true, w, cx)
+    }
+    pub fn close(&self, w: &mut Window, cx: &mut App) {
+        self.set(false, w, cx)
+    }
+}
+
 /// A command, including its accessible name and optional key binding.
 #[derive(Clone)]
 pub struct MenuItem {
     label: SharedString,
     icon: Option<Icon>,
     disabled: bool,
+    checked: Option<(Role, bool)>,
+    mnemonic: Option<char>,
     shortcut: Option<(Keystroke, SharedString)>,
     action: Option<WindowCallback>,
     children: Rc<[MenuItem]>,
 }
 impl MenuItem {
+    pub fn checkbox(
+        label: impl Into<SharedString>,
+        checked: bool,
+        change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let mut item = Self::new(label, move |w, cx| change(!checked, w, cx));
+        item.checked = Some((Role::MenuItemCheckBox, checked));
+        item
+    }
+    pub fn radio(
+        label: impl Into<SharedString>,
+        selected: bool,
+        choose: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        let mut item = Self::new(label, choose);
+        item.checked = Some((Role::MenuItemRadio, selected));
+        item
+    }
+    pub fn mnemonic(mut self, key: char) -> Self {
+        self.mnemonic = Some(key.to_ascii_lowercase());
+        self
+    }
     pub fn new(
         label: impl Into<SharedString>,
         action: impl Fn(&mut Window, &mut App) + 'static,
@@ -20,6 +65,8 @@ impl MenuItem {
             label: label.into(),
             icon: None,
             disabled: false,
+            checked: None,
+            mnemonic: None,
             shortcut: None,
             action: Some(Rc::new(action)),
             children: Rc::from([]),
@@ -53,6 +100,8 @@ impl SubmenuButton {
             label: label.into(),
             icon: None,
             disabled: children.iter().all(|item| item.disabled),
+            checked: None,
+            mnemonic: None,
             shortcut: None,
             action: None,
             children: children.into(),
@@ -79,7 +128,7 @@ struct Level {
     scroll: ScrollHandle,
 }
 #[derive(Clone, Default)]
-struct Cursor(Vec<Level>);
+struct Cursor(Vec<Level>, f32);
 impl Cursor {
     fn jump(&mut self, depth: usize, index: usize) {
         self.0.truncate(depth + 1);
@@ -90,12 +139,13 @@ impl Cursor {
             return;
         };
         level.index = index;
-        let y = index as f32 * 44.;
+        let y = index as f32 * self.1;
         let top = -f32::from(level.scroll.offset().y);
-        let height = f32::from(level.scroll.bounds().size.height).max(44.);
-        level
-            .scroll
-            .set_offset(point(px(0.), px(-top.clamp((y + 44. - height).max(0.), y))));
+        let height = f32::from(level.scroll.bounds().size.height).max(self.1);
+        level.scroll.set_offset(point(
+            px(0.),
+            px(-top.clamp((y + self.1 - height).max(0.), y)),
+        ));
     }
     fn enter(&mut self, depth: usize, index: usize, item: &MenuItem) {
         self.jump(depth, index);
@@ -166,7 +216,7 @@ impl Panels<'_> {
             .aria_label(label.clone())
             .size_full()
             .rounded(px(t.corners.small))
-            .bg(c.surface_container_high)
+            .bg(t.menus.background.unwrap_or(c.surface_container_high))
             .text_color(c.on_surface)
             .when(t.elevation, |el| el.shadow_md());
         if back {
@@ -187,7 +237,7 @@ impl Panels<'_> {
                 .tab_stop(false)
                 .flex()
                 .items_center()
-                .min_h(px(44.))
+                .min_h(px(self.state.read(cx).1))
                 .gap(px(8.))
                 .px(px(12.))
                 .child(if self.rtl { Icon::Next } else { Icon::Back })
@@ -211,7 +261,7 @@ impl Panels<'_> {
             let expanded = child.is_some_and(|child| !child.frame.exiting);
             let button = ui::pressable(
                 i,
-                Role::MenuItem,
+                item.checked.map_or(Role::MenuItem, |v| v.0),
                 item.label.clone(),
                 item.disabled,
                 move |_, w, cx| activate(&cursor, &callback, depth, i, w, cx),
@@ -219,7 +269,11 @@ impl Panels<'_> {
             let active = w.with_id(depth, |w| {
                 t.motion.state(("menu-highlight", i), selected, w, cx)
             });
-            let bg = c.secondary_container.opacity(active);
+            let bg = t
+                .menus
+                .selected
+                .unwrap_or(c.secondary_container)
+                .opacity(active);
             let fg = mix_color(c.on_surface, c.on_secondary_container, active);
             let hover = self.state.clone();
             let submenu = !item.children.is_empty();
@@ -230,11 +284,23 @@ impl Panels<'_> {
                 .tab_stop(false)
                 .flex()
                 .items_center()
-                .h(px(44.))
+                .h(px(self.state.read(cx).1))
                 .flex_none()
                 .px(px(12.))
                 .gap(px(8.))
                 .aria_selected(selected)
+                .when_some(item.checked, |el, (_, checked)| {
+                    el.aria_toggled(if checked {
+                        maui::Toggled::True
+                    } else {
+                        maui::Toggled::False
+                    })
+                    .child(
+                        center()
+                            .size(px(20.))
+                            .when(checked, |el| el.child(Icon::Check)),
+                    )
+                })
                 .on_mouse_down(maui::MouseButton::Left, |_, w, _| w.prevent_default())
                 .when(!item.disabled, |el| {
                     el.on_hover(move |inside, w, cx| {
@@ -291,7 +357,7 @@ impl Panels<'_> {
             }
             body = body.child(button);
         }
-        let height = 44. * (items.len() + usize::from(back)) as f32;
+        let height = self.state.read(cx).1 * (items.len() + usize::from(back)) as f32;
         ui::dropdown(
             px(height.min(396.)),
             content.opacity(frame.progress).child(body),
@@ -304,6 +370,7 @@ impl Panels<'_> {
 pub struct MenuAnchor {
     id: ElementId,
     label: SharedString,
+    controller: Option<MenuController>,
     items: Vec<MenuItem>,
     content: Option<AnyElement>,
     width: f32,
@@ -313,10 +380,15 @@ impl MenuAnchor {
         Self {
             id: id.into(),
             label: label.into(),
+            controller: None,
             items: vec![],
             content: None,
             width: 248.,
         }
+    }
+    pub fn controller(mut self, c: &MenuController) -> Self {
+        self.controller = Some(c.clone());
+        self
     }
     pub fn item(mut self, item: impl Into<MenuItem>) -> Self {
         self.items.push(item.into());
@@ -336,6 +408,13 @@ impl RenderOnce for MenuAnchor {
         let t = Theme::current(w, cx);
         let c = t.colors;
         let state = w.use_keyed_state((self.id.clone(), "menu"), cx, |_, _| Cursor::default());
+        state.update(cx, |s, _| {
+            s.1 = t
+                .menus
+                .row_height
+                .unwrap_or(44.)
+                .max(t.typography.label_large.line_height + 12.)
+        });
         let mut levels = state.read(cx).0.clone();
         let mut branches = vec![(&self.items[..], self.label.clone())];
         let mut depth = 0;
@@ -367,6 +446,27 @@ impl RenderOnce for MenuAnchor {
         let index = levels.last().map(|l| l.index);
         let first = self.items.iter().position(|i| !i.disabled);
         let open = index.is_some();
+        let handle = w
+            .use_keyed_state((self.id.clone(), "menu-focus"), cx, |_, cx| {
+                cx.focus_handle().tab_stop(true)
+            })
+            .read(cx)
+            .clone();
+        if let Some(controller) = self.controller {
+            let weak = state.downgrade();
+            let handle = handle.clone();
+            controller.bind(move |open, w, cx| {
+                let _ = weak.update(cx, |s, cx| {
+                    if let Some(index) = first.filter(|_| open) {
+                        handle.focus(w, cx);
+                        s.jump(0, index)
+                    } else {
+                        s.close()
+                    }
+                    cx.notify()
+                });
+            });
+        }
         // Each depth can close independently. Remember which row owned the
         // submenu even when the keyboard moves back to its parent.
         let displayed: Vec<_> = w.with_id(self.id.clone(), |w| {
@@ -416,6 +516,7 @@ impl RenderOnce for MenuAnchor {
         .items_center()
         .min_h(px(44.))
         .px(px(12.))
+        .when(first.is_some(), |el| el.track_focus(&handle))
         .aria_expanded(open)
         .child(
             self.content
@@ -459,10 +560,15 @@ impl RenderOnce for MenuAnchor {
             let key = k.key.as_str();
             if let Some((i, item)) = items.iter().enumerate().find(|(_, it)| {
                 !it.disabled
-                    && it
-                        .shortcut
-                        .as_ref()
-                        .is_some_and(|(s, _)| s.modifiers == k.modifiers && s.key == k.key)
+                    && ((open
+                        && !k.modifiers.modified()
+                        && it
+                            .mnemonic
+                            .is_some_and(|m| key.eq_ignore_ascii_case(&m.to_string())))
+                        || it
+                            .shortcut
+                            .as_ref()
+                            .is_some_and(|(s, _)| s.modifiers == k.modifiers && s.key == k.key))
             }) {
                 activate(&state, item, depth, i, w, cx);
             } else if key == "tab" && open {

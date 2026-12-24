@@ -388,6 +388,7 @@ fn inherited_typography_scales_once_in_nested_scopes(cx: &mut TestAppContext) {
     cx.platform_window().simulate_preferences_change(prefs);
     cx.run_until_parked();
     cx.update(|w, cx| {
+        assert_eq!(w.system_preferences().text_scale, 1.5);
         w.draw(cx).clear(cx);
     });
 }

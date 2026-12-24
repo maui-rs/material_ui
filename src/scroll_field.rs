@@ -11,7 +11,7 @@ pub enum ScrollFieldSize {
 }
 
 struct Wheel {
-    commit: Option<(i32, i32, Change<i32>)>,
+    commit: Option<(i32, i32, i32, Change<i32>)>,
     focus: FocusHandle,
     draft: Option<String>,
     offset: f32,
@@ -29,6 +29,7 @@ pub struct ScrollField {
     value: i32,
     change: Change<i32>,
     format: Rc<dyn Fn(i32) -> SharedString>,
+    step: i32,
     cyclic: bool,
     input: bool,
     size: ScrollFieldSize,
@@ -51,6 +52,7 @@ impl ScrollField {
             range,
             change: Rc::new(change),
             format: Rc::new(|n| n.to_string().into()),
+            step: 1,
             cyclic: false,
             input: false,
             size: ScrollFieldSize::Medium,
@@ -81,6 +83,12 @@ impl ScrollField {
         )
     }
 
+    /// Space numeric options evenly from the lower bound.
+    pub fn step(mut self, step: i32) -> Self {
+        assert!(step > 0);
+        self.step = step;
+        self
+    }
     pub fn looping(mut self, enabled: bool) -> Self {
         self.cyclic = enabled;
         self
@@ -122,16 +130,22 @@ impl RenderOnce for ScrollField {
         let id = self.id;
         let n = self.value;
         let input_mode = self.input && self.editable;
-        let (min, max) = (*self.range.start(), *self.range.end());
+        let min = *self.range.start();
+        let step = self.step;
+        let units = move |v: i32| (i64::from(v) - i64::from(min)) / i64::from(step);
+        let at = move |u: i64| (i64::from(min) + u * i64::from(step)) as i32;
+        let max = at(units(*self.range.end()));
+        let n = at(units(n));
         let cyclic = self.cyclic;
         let state = w.use_keyed_state((id.clone(), "wheel"), cx, |w, cx| {
             let focus = cx.focus_handle().tab_stop(true);
             cx.on_blur(&focus, w, |wheel: &mut Wheel, w, cx| {
                 if let Some(text) = wheel.draft.take() {
                     cx.notify();
-                    if let Some((min, max, change)) = wheel.commit.take()
+                    if let Some((min, max, step, change)) = wheel.commit.take()
                         && let Ok(value) = text.trim().parse::<i32>()
                         && (min..=max).contains(&value)
+                        && (i64::from(value) - i64::from(min)) % i64::from(step) == 0
                         && value != wheel.previous
                     {
                         change(value, w, cx);
@@ -152,7 +166,8 @@ impl RenderOnce for ScrollField {
             if self.disabled || !self.editable {
                 s.draft = None;
             }
-            s.commit = (!self.disabled && (self.editable)).then(|| (min, max, self.change.clone()));
+            s.commit =
+                (!self.disabled && (self.editable)).then(|| (min, max, step, self.change.clone()));
             if input_mode || s.draft.is_some() {
                 s.previous = n;
             }
@@ -185,7 +200,7 @@ impl RenderOnce for ScrollField {
                 s.trim()
                     .parse::<i32>()
                     .ok()
-                    .filter(|v| (min..=max).contains(v))
+                    .filter(|v| (min..=max).contains(v) && at(units(*v)) == *v)
             };
             let mut field = TextField::new("input", text.clone(), move |s, cx| {
                 edit.update(cx, |s0, cx| {
@@ -249,7 +264,18 @@ impl RenderOnce for ScrollField {
         let y = theme
             .motion
             .sample((id, "offset"), delta, theme.motion.fast_spatial, w, cx);
-        let shifted = move |amount| Self::shifted(min, max, n, amount, cyclic);
+        let shifted = move |amount| {
+            if step == 1 {
+                return Self::shifted(min, max, n, amount, cyclic);
+            }
+            let last = units(max);
+            let index = units(n) + amount;
+            if cyclic {
+                Some(at(index.rem_euclid(last + 1)))
+            } else {
+                (0..=last).contains(&index).then(|| at(index))
+            }
+        };
         let mut field = column()
             .id("value")
             .control_style(true)

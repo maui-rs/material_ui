@@ -35,7 +35,7 @@ pub use icons::*;
 pub use ink::*;
 pub use inputs::*;
 pub use localization::*;
-pub use maui::ui::{Selection, Suggestions, TextController, ValueRange};
+pub use maui::ui::{Selection, SelectionArea, Suggestions, TextController, ValueRange};
 pub use md_icons as symbols;
 pub use menus::*;
 pub use motion::*;

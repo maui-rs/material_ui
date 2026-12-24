@@ -6,6 +6,7 @@ use material_colors::{
     scheme::variant::SchemeCmf,
 };
 use maui::{Global, WindowAppearance, rgb};
+use std::time::Duration;
 
 /// Semantic color roles. Each foreground is paired with its own surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,6 +245,7 @@ impl<T: Styled> MaterialText for T {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Typography {
     scale_factor: f32,
+    scaling: ui::TextScaling,
     pub display_large: TypeStyle,
     pub display_medium: TypeStyle,
     pub display_small: TypeStyle,
@@ -283,6 +285,7 @@ impl Typography {
         };
         Self {
             scale_factor: 1.,
+            scaling: Default::default(),
             display_large: style(57., 64., false, -0.2, 0.),
             display_medium: style(45., 52., false, 0., 0.),
             display_small: style(36., 44., false, 0., 0.),
@@ -302,15 +305,13 @@ impl Typography {
     }
 }
 impl Typography {
-    fn scale(&mut self, amount: f32) {
+    fn scale(&mut self, amount: f32, scaling: ui::TextScaling) {
         let desired = if amount.is_finite() && amount > 0. {
             amount
         } else {
             1.
         };
-        let amount = desired / self.scale_factor;
-        self.scale_factor = desired;
-        if amount == 1. {
+        if desired == self.scale_factor && scaling == self.scaling {
             return;
         }
         for style in [
@@ -330,10 +331,14 @@ impl Typography {
             &mut self.label_medium,
             &mut self.label_small,
         ] {
+            let base = self.scaling.unscale(style.size, self.scale_factor);
+            let amount = scaling.scale(base, desired) / style.size.max(f32::EPSILON);
             style.size *= amount;
             style.line_height *= amount;
             style.tracking *= amount;
         }
+        self.scaling = scaling;
+        self.scale_factor = desired;
     }
 }
 
@@ -370,6 +375,7 @@ pub struct Theme {
     pub typography: Typography,
     pub emphasized: Typography,
     pub corners: Corners,
+    pub high_contrast: bool,
     pub hover_opacity: f32,
     pub pressed_opacity: f32,
     pub motion: MotionScheme,
@@ -382,7 +388,23 @@ pub struct Theme {
     pub navigation_rail: NavigationRailTheme,
     pub sliders: SliderTheme,
     pub list_tiles: ListTileTheme,
-
+    pub selection: SelectionTheme,
+    pub menus: MenuTheme,
+    pub tabs: TabBarTheme,
+    pub drawers: DrawerTheme,
+    pub app_bars: AppBarTheme,
+    pub sheets: BottomSheetTheme,
+    pub snackbars: SnackbarTheme,
+    pub tooltips: TooltipTheme,
+    pub tables: DataTableTheme,
+    pub progress: ProgressIndicatorTheme,
+    pub loading: LoadingIndicatorTheme,
+    pub scrollbars: ScrollbarTheme,
+    pub search: SearchBarTheme,
+    pub pickers: PickerTheme,
+    pub tap_target: TapTargetSize,
+    pub splash: SplashStyle,
+    pub text_scaling: ui::TextScaling,
     pub elevation: bool,
 }
 
@@ -429,6 +451,7 @@ impl Theme {
             typography: Typography::default(),
             emphasized: Typography::emphasized(),
             corners: Corners::default(),
+            high_contrast: false,
             hover_opacity: 0.08,
             pressed_opacity: 0.10,
             motion: MotionScheme::expressive(),
@@ -441,7 +464,23 @@ impl Theme {
             navigation_rail: Default::default(),
             sliders: Default::default(),
             list_tiles: Default::default(),
-
+            selection: Default::default(),
+            menus: Default::default(),
+            tabs: Default::default(),
+            drawers: Default::default(),
+            app_bars: Default::default(),
+            sheets: Default::default(),
+            snackbars: Default::default(),
+            tooltips: Default::default(),
+            tables: Default::default(),
+            progress: Default::default(),
+            loading: Default::default(),
+            scrollbars: Default::default(),
+            search: Default::default(),
+            pickers: Default::default(),
+            tap_target: Default::default(),
+            splash: Default::default(),
+            text_scaling: Default::default(),
             elevation: true,
         }
     }
@@ -466,44 +505,35 @@ impl Theme {
         }
         .scope(child)
     }
-    /// Resolve per window so light and dark windows can coexist.
-    pub fn current(w: &Window, cx: &App) -> Self {
+    pub(crate) fn base<'a>(w: &'a Window, cx: &'a App) -> &'a Self {
         static DEFAULT: std::sync::LazyLock<Themes> = std::sync::LazyLock::new(Themes::default);
         let themes = w
             .inherited::<Themes>()
             .or_else(|| cx.try_global::<Themes>())
             .unwrap_or(&DEFAULT);
-        let mut t = match w.appearance() {
-            WindowAppearance::Dark | WindowAppearance::VibrantDark => themes.dark,
-            _ => themes.light,
-        };
-        if let Some(style) = w.inherited::<InputDecorationTheme>() {
-            t.input = *style;
+        match w.appearance() {
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => &themes.dark,
+            _ => &themes.light,
         }
-        if let Some(style) = w.inherited::<CardTheme>() {
-            t.cards = *style;
-        }
-        if let Some(style) = w.inherited::<ChipTheme>() {
-            t.chips = *style;
-        }
-        if let Some(style) = w.inherited::<DialogTheme>() {
-            t.dialogs = *style;
-        }
-        if let Some(style) = w.inherited::<NavigationBarTheme>() {
-            t.navigation_bar = *style;
-        }
-        if let Some(style) = w.inherited::<NavigationRailTheme>() {
-            t.navigation_rail = *style;
-        }
-        if let Some(style) = w.inherited::<SliderTheme>() {
-            t.sliders = *style;
-        }
-        if let Some(style) = w.inherited::<ListTileTheme>() {
-            t.list_tiles = *style;
-        }
+    }
+    /// Resolve per window so light and dark windows can coexist.
+    pub fn current(w: &Window, cx: &App) -> Self {
+        let mut t = *Self::base(w, cx);
+        merge_components(&mut t, w);
         t.motion = t.motion.resolve(w.inherited::<MotionScheme>().copied());
         let p = w.system_preferences();
-        if p.high_contrast {
+        if t.tap_target == TapTargetSize::Platform
+            && matches!(
+                cx.platform_info().os,
+                maui::OperatingSystem::Android
+                    | maui::OperatingSystem::Ios
+                    | maui::OperatingSystem::Ohos
+            )
+        {
+            t.tap_target = TapTargetSize::Padded;
+        }
+        t.high_contrast |= p.high_contrast;
+        if t.high_contrast {
             t.colors.outline = t.colors.on_surface;
             t.colors.on_surface_variant = t.colors.on_surface;
             t.colors.outline_variant = t.colors.on_surface;
@@ -511,101 +541,150 @@ impl Theme {
         if p.reduce_motion || cx.reduce_motion() {
             t.motion = MotionScheme::disabled();
         }
-        t.typography.scale(p.text_scale);
-        t.emphasized.scale(p.text_scale);
+        t.typography.scale(p.text_scale, t.text_scaling);
+        t.emphasized.scale(p.text_scale, t.text_scaling);
         t
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct InputDecorationTheme {
-    pub fill: Option<Hsla>,
-    pub focus: Option<Hsla>,
-    pub radius: Option<f32>,
+/// Use a larger target on touch-first hosts without changing desktop density.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TapTargetSize {
+    #[default]
+    Platform,
+    Padded,
+    Compact,
 }
-impl InputDecorationTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
+impl Theme {
+    /// Preserve the requested foreground unless high contrast needs a stronger pair.
+    pub fn foreground_on(&self, foreground: Hsla, background: Hsla) -> Hsla {
+        if self.high_contrast {
+            self.contrasting_foreground(foreground, background)
+        } else {
+            foreground
+        }
+    }
+    pub(crate) fn contrasting_foreground(&self, foreground: Hsla, background: Hsla) -> Hsla {
+        let surface = self.colors.surface.blend(background);
+        let a = luminance(surface) + 0.05;
+        let b = luminance(surface.blend(foreground)) + 0.05;
+        if a.max(b) / a.min(b) >= 4.5 {
+            foreground
+        } else {
+            contrasting(surface)
+        }
+    }
+    pub fn minimum_target(&self) -> f32 {
+        match self.tap_target {
+            TapTargetSize::Padded => 48.,
+            TapTargetSize::Platform
+                if cfg!(any(
+                    target_os = "ios",
+                    target_os = "android",
+                    target_env = "ohos",
+                    target_os = "wasi"
+                )) =>
+            {
+                48.
+            }
+            _ => 0.,
+        }
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct CardTheme {
-    pub background: Option<Hsla>,
-    pub foreground: Option<Hsla>,
-    pub radius: Option<f32>,
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SplashStyle {
+    #[default]
+    Ripple,
+    None,
 }
-impl CardTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
+
+// Merge individual overrides so that e.g. a local radius preserves an
+// ancestor's colours. A component override always wins over the global style.
+macro_rules! component_themes {
+    ($($field:ident: $name:ident { $($prop:ident: $ty:ty),+ }),+ $(,)?) => {
+        $(#[derive(Clone,Copy,Debug,Default,PartialEq)]
+        pub struct $name {$(pub $prop: Option<$ty>,)+}
+        impl $name {
+            pub fn scope(self,child:impl IntoElement)->ui::Scope {ui::scope(self,child)}
+            pub fn merge(self,local:Self)->Self{Self{$($prop:local.$prop.or(self.$prop),)+}}
+        })+
+        fn merge_components(t:&mut Theme,w:&Window){
+            $(for local in w.inherited_values::<$name>(){t.$field=t.$field.merge(*local);})+
+        }
+    };
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ChipTheme {
-    pub background: Option<Hsla>,
-    pub selected: Option<Hsla>,
-    pub radius: Option<f32>,
+/// Optional overrides while the pointer is over a scrollbar or dragging its thumb.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct ScrollbarStyle {
+    pub thumb: Option<Hsla>,
+    pub track: Option<Hsla>,
+    pub thickness: Option<f32>,
 }
-impl ChipTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct DialogTheme {
-    pub background: Option<Hsla>,
-    pub radius: Option<f32>,
-    pub max_width: Option<f32>,
-}
-impl DialogTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct NavigationBarTheme {
-    pub background: Option<Hsla>,
-    pub indicator: Option<Hsla>,
-}
-impl NavigationBarTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct NavigationRailTheme {
-    pub background: Option<Hsla>,
-    pub indicator: Option<Hsla>,
-}
-impl NavigationRailTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct SliderTheme {
-    pub active: Option<Hsla>,
-    pub inactive: Option<Hsla>,
-}
-impl SliderTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
-}
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ListTileTheme {
-    pub selected: Option<Hsla>,
-    pub foreground: Option<Hsla>,
-    pub min_height: Option<f32>,
-}
-impl ListTileTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
+component_themes! {
+    buttons: ButtonTheme { size:ButtonSize,shape:ButtonShape,style:ButtonStyle,icon_width:IconWidth,fab_size:FabSize,fab_color:FabColor,fill:(Hsla,Hsla) },
+    input: InputDecorationTheme { fill:Hsla, focus:Hsla, radius:f32 },
+    cards: CardTheme { background:Hsla, foreground:Hsla, radius:f32 },
+    chips: ChipTheme { background:Hsla, selected:Hsla, radius:f32 },
+    dialogs: DialogTheme { background:Hsla, radius:f32, max_width:f32 },
+    navigation_bar: NavigationBarTheme { background:Hsla, indicator:Hsla },
+    navigation_rail: NavigationRailTheme { background:Hsla, indicator:Hsla },
+    sliders: SliderTheme { active:Hsla, inactive:Hsla },
+    list_tiles: ListTileTheme { selected:Hsla, foreground:Hsla, min_height:f32 },
+    selection: SelectionTheme { active:Hsla, inactive:Hsla, error:Hsla, switch_style:SwitchStyle },
+    menus: MenuTheme { background:Hsla, selected:Hsla, row_height:f32 },
+    tabs: TabBarTheme { indicator:Hsla, height:f32 },
+    drawers: DrawerTheme { background:Hsla, indicator:Hsla, width:f32 },
+    app_bars: AppBarTheme { background:Hsla, elevated:Hsla, foreground:Hsla },
+    sheets: BottomSheetTheme { background:Hsla, radius:f32, max_width:f32 },
+    snackbars: SnackbarTheme { background:Hsla, foreground:Hsla, action:Hsla, duration:Duration },
+    tooltips: TooltipTheme { background:Hsla, foreground:Hsla, delay:Duration, duration:Duration, visible:bool },
+    tables: DataTableTheme { header:Hsla, selected:Hsla, row_height:f32 },
+    progress: ProgressIndicatorTheme { active:Hsla, track:Hsla },
+    loading: LoadingIndicatorTheme { active:Hsla, container:Hsla, size:f32 },
+    scrollbars: ScrollbarTheme { thumb:Hsla, track:Hsla, thickness:f32, min_length:f32, fade_duration:Duration, leading:bool, hovered:ScrollbarStyle, dragged:ScrollbarStyle },
+    search: SearchBarTheme { background:Hsla, radius:f32 },
+    pickers: PickerTheme { selected:Hsla, foreground:Hsla, day_height:f32 },
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn high_contrast_keeps_interactive_text_legible_on_state_layers() {
+        for seed in [0, 0xffffff, 0x808080, 0xffda00, 0x0000ff, 0x6750a4] {
+            let themes = Themes::from_seed(rgb(seed));
+            for mut theme in [themes.light, themes.dark] {
+                let c = theme.colors;
+                assert_eq!(theme.foreground_on(c.primary, c.primary), c.primary);
+                theme.high_contrast = true;
+                for (fg, bg) in [
+                    (c.on_primary, c.primary),
+                    (c.primary, maui::transparent_black()),
+                    (c.on_surface_variant, c.surface_container_highest),
+                    (c.on_secondary_container, c.secondary_container),
+                    (c.inverse_on_surface, c.inverse_surface),
+                    (c.on_error, c.error),
+                    (c.error, c.error_container),
+                    (c.primary, c.primary),
+                    (c.on_surface.opacity(0.1), c.surface),
+                ] {
+                    let ink = theme.foreground_on(fg, bg);
+                    for amount in [0., theme.hover_opacity, theme.pressed_opacity] {
+                        let layer = bg.blend(ink.opacity(amount));
+                        let surface = c.surface.blend(layer);
+                        let foreground = surface.blend(theme.foreground_on(ink, layer));
+                        let a = luminance(surface) + 0.05;
+                        let b = luminance(foreground) + 0.05;
+                        assert!(
+                            a.max(b) / a.min(b) >= 4.5,
+                            "{seed:x} {fg:?} {bg:?} {amount}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn generated_roles_keep_contrast_across_seeds_and_modes() {
         for seed in [0, 0xffffff, 0xffff00, 0x0000ff, 0x00ff00, 0xef4567] {
@@ -628,5 +707,53 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// Optional root for a Material subtree. Navigation and notifications use
+/// the enclosing MAUI window, so there is no second application lifecycle.
+#[derive(maui::IntoElement)]
+pub struct MaterialApp {
+    child: AnyElement,
+    themes: Option<Themes>,
+    labels: Option<MaterialStrings>,
+    font: Option<maui::Font>,
+}
+impl MaterialApp {
+    pub fn new(child: impl IntoElement) -> Self {
+        Self {
+            child: child.into_any_element(),
+            themes: None,
+            labels: None,
+            font: None,
+        }
+    }
+    pub fn themes(mut self, themes: Themes) -> Self {
+        self.themes = Some(themes);
+        self
+    }
+    pub fn strings(mut self, labels: MaterialStrings) -> Self {
+        self.labels = Some(labels);
+        self
+    }
+    pub fn font(mut self, font: maui::Font) -> Self {
+        self.font = Some(font);
+        self
+    }
+}
+impl RenderOnce for MaterialApp {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let mut body = div()
+            .size_full()
+            .when_some(self.font, |el, font| el.font(font))
+            .child(self.child)
+            .into_any_element();
+        if let Some(labels) = self.labels {
+            body = labels.scope(body).into_any_element()
+        }
+        if let Some(themes) = self.themes {
+            body = themes.scope(body).into_any_element()
+        }
+        body
     }
 }

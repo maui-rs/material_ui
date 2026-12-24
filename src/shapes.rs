@@ -152,11 +152,11 @@ impl RenderOnce for LoadingIndicator {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::current(w, cx);
         let c = t.colors;
-        let color = if self.contained {
+        let color = t.loading.active.unwrap_or(if self.contained {
             c.on_primary_container
         } else {
             c.primary
-        };
+        });
         let seq = self
             .sequence
             .unwrap_or_else(|| ShapeSequence::standard(self.value.is_some()));
@@ -181,12 +181,13 @@ impl RenderOnce for LoadingIndicator {
         let duration = Duration::from_millis(650 * steps as u64);
         let host = center()
             .id(self.id)
-            .size(px(48.))
+            .size(px(t.loading.size.unwrap_or(48.)))
             .flex_none()
             .role(Role::ProgressIndicator)
             .aria_label(self.label)
             .when(self.contained, |el| {
-                el.bg(c.primary_container).rounded_full()
+                el.bg(t.loading.container.unwrap_or(c.primary_container))
+                    .rounded_full()
             })
             .when_some(self.value, |el, p| {
                 el.aria_min_numeric_value(0.)

@@ -1,7 +1,83 @@
 use super::*;
 use jiff::ToSpan;
+
+fn picker_width(w: &Window) -> f32 {
+    f32::from(
+        w.inherited::<DialogBodyWidth>()
+            .map_or_else(|| w.fully_visible_bounds().size.width, |b| b.0),
+    )
+}
+
+// A calendar always needs seven columns. Keep the scaled line and hit
+// height, fitting only the glyphs when the current font is too wide.
+fn calendar_labels(
+    w: &Window,
+    mut style: TypeStyle,
+    available: f32,
+    labels: impl IntoIterator<Item = SharedString>,
+) -> TypeStyle {
+    let mut run = w.text_style().to_run(0);
+    run.font.weight = style.weight;
+    let widest = labels
+        .into_iter()
+        .map(|text| {
+            run.len = text.len();
+            let spacing = style.tracking * text.chars().count() as f32;
+            let layout =
+                w.text_system()
+                    .layout_line(text, px(style.size), std::slice::from_ref(&run), None);
+            f32::from(layout.width) + spacing
+        })
+        .fold(0_f32, f32::max);
+    let scale = (available.max(1.) / widest.max(1.)).min(1.);
+    style.size *= scale;
+    style.tracking *= scale;
+    style
+}
+
+#[derive(maui::IntoElement)]
+struct ModeSelector(SegmentedButton);
+impl RenderOnce for ModeSelector {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let type_size = Theme::current(w, cx).typography.label_large.size;
+        self.0.vertical(picker_width(w) < 120. + type_size * 12.)
+    }
+}
 pub use jiff::civil::{Date, Time};
 use std::ops::RangeInclusive;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DateEntryMode {
+    #[default]
+    Calendar,
+    Input,
+}
+
+#[derive(Clone, Default)]
+pub struct DatePickerOptions {
+    pub mode: DateEntryMode,
+    pub bounds: Option<RangeInclusive<Date>>,
+    pub monday_first: Option<bool>,
+    pub selectable: Option<Rc<dyn Fn(Date) -> bool>>,
+    /// An incomplete selection anchors the candidate end date.
+    pub range_selectable: Option<Rc<dyn Fn(Date, DateRange) -> bool>>,
+}
+impl DatePickerOptions {
+    fn allows(&self, d: Date) -> bool {
+        self.bounds.as_ref().is_none_or(|r| r.contains(&d))
+            && self.selectable.as_ref().is_none_or(|ok| ok(d))
+    }
+    fn valid_range(&self, r: DateRange) -> bool {
+        self.allows(r.start)
+            && r.end.is_some_and(|end| {
+                self.allows(end)
+                    && self
+                        .range_selectable
+                        .as_ref()
+                        .is_none_or(|ok| ok(end, DateRange::starting(r.start)))
+            })
+    }
+}
 
 struct Month {
     shown: Date,
@@ -52,7 +128,55 @@ impl DatePicker {
         w: &mut Window,
         cx: &mut App,
     ) -> ui::Presentation<Date> {
-        Dialog::pick(title, date, w, cx, |d, edit| Self::new("date", d, edit))
+        Self::show_with(title, date, Default::default(), w, cx)
+    }
+    pub fn options(mut self, opt: DatePickerOptions) -> Self {
+        if let Some(bounds) = opt.bounds {
+            self = self.bounds(bounds);
+        }
+        self.monday = opt.monday_first;
+        self.predicate = opt.selectable;
+        self
+    }
+    pub fn show_with(
+        title: impl Into<SharedString>,
+        date: Date,
+        options: DatePickerOptions,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<Date> {
+        let validate = options.clone();
+        if options.mode == DateEntryMode::Input {
+            let strings = *MaterialStrings::current(w, cx);
+            let handle = w.window_handle();
+            return Dialog::pick_mapped(
+                title,
+                strings.format_date(date),
+                w,
+                cx,
+                move |s| strings.parse_date(s).filter(|d| validate.allows(*d)),
+                move |s, edit| {
+                    let valid = strings.parse_date(&s).is_some_and(|d| options.allows(d));
+                    let edit = Rc::new(edit);
+                    TextField::new("date-text", s, move |s, cx| {
+                        let edit = edit.clone();
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, w, cx| edit(s, w, cx));
+                        })
+                    })
+                    .label(strings.enter_date)
+                    .when(!valid, |f| f.error(strings.invalid_date))
+                },
+            );
+        }
+        Dialog::pick_if(
+            title,
+            date,
+            w,
+            cx,
+            move |d| validate.allows(*d),
+            move |d, edit| Self::new("date", d, edit).options(options.clone()),
+        )
     }
     pub fn monday_first(mut self, enabled: bool) -> Self {
         self.monday = Some(enabled);
@@ -205,7 +329,8 @@ impl RenderOnce for DatePicker {
         };
         let names = strings.weekdays;
         let title = strings.month_title(first);
-        let width = px(360.).min(w.viewport_size().width);
+        let width = px(picker_width(w).min(360.));
+        let stack_heading = f32::from(width) < 190. + t.typography.label_large.size * 9.;
         let years = i32::from(self.allowed.start().year())..=i32::from(self.allowed.end().year());
         let year_state = state.clone();
         let input_day = self.selected;
@@ -257,83 +382,64 @@ impl RenderOnce for DatePicker {
                 })
                 .detach();
             });
-        let mut panel = column()
-            .id(self.id.clone())
-            .role(Role::Group)
-            .aria_label(title.clone())
-            .w(width)
-            .max_w_full()
-            .p(px(8.))
-            .rounded(px(t.corners.large))
-            .bg(c.surface_container)
-            .text_color(c.on_surface)
-            .child(
-                row()
-                    .w_full()
-                    .child(month_button(
-                        "prev-year",
-                        Icon::Up,
-                        -12,
-                        strings.previous_year,
-                    ))
-                    .child(month_button(
-                        "prev",
-                        if rtl { Icon::Next } else { Icon::Back },
-                        -1,
-                        strings.previous_month,
-                    ))
-                    .child(
-                        center().flex_1().min_w_0().child(
-                            ui::pressable(
-                                "choose-year",
-                                Role::Button,
-                                strings.year,
-                                years.start() == years.end(),
-                                move |_, w, cx| {
-                                    let years = years.clone();
-                                    let result = Dialog::pick(
-                                        strings.year,
-                                        i32::from(first.year()),
-                                        w,
-                                        cx,
-                                        move |year, change| {
-                                            ScrollField::new(
-                                                "year",
-                                                strings.year,
-                                                years.clone(),
-                                                year,
-                                                change,
-                                            )
-                                        },
-                                    );
-                                    let state = year_state.clone();
-                                    w.spawn(cx, async move |cx| {
-                                        if let Some(year) = result.await {
-                                            let _ = cx.update(|_, cx| {
-                                                state.update(cx, |s, cx| {
-                                                    if let Ok(date) =
-                                                        Date::new(year as i16, first.month(), 1)
-                                                    {
-                                                        s.search = None;
-                                                        s.shown = date;
-                                                        s.cursor = None;
-                                                        cx.notify();
-                                                    }
-                                                })
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                },
-                            )
-                            .type_style(t.typography.label_large)
-                            .font_weight(FontWeight::MEDIUM)
-                            .rounded(px(t.corners.small))
-                            .hover(move |s| s.bg(c.secondary_container))
-                            .py(px(6.))
-                            .child(title),
-                        ),
-                    )
+        let heading = ui::pressable(
+            "choose-year",
+            Role::Button,
+            strings.year,
+            years.start() == years.end(),
+            move |_, w, cx| {
+                let years = years.clone();
+                let result = Dialog::pick(
+                    strings.year,
+                    i32::from(first.year()),
+                    w,
+                    cx,
+                    move |year, change| {
+                        ScrollField::new("year", strings.year, years.clone(), year, change)
+                    },
+                );
+                let state = year_state.clone();
+                w.spawn(cx, async move |cx| {
+                    if let Some(year) = result.await {
+                        let _ = cx.update(|_, cx| {
+                            state.update(cx, |s, cx| {
+                                if let Ok(date) = Date::new(year as i16, first.month(), 1) {
+                                    s.search = None;
+                                    s.shown = date;
+                                    s.cursor = None;
+                                    cx.notify();
+                                }
+                            })
+                        });
+                    }
+                })
+                .detach();
+            },
+        )
+        .type_style(t.typography.label_large)
+        .font_weight(FontWeight::MEDIUM)
+        .rounded(px(t.corners.small))
+        .hover(move |s| s.bg(c.secondary_container))
+        .py(px(6.))
+        .child(title.clone());
+        let navigation = row()
+            .w_full()
+            .child(month_button(
+                "prev-year",
+                Icon::Up,
+                -12,
+                strings.previous_year,
+            ))
+            .child(month_button(
+                "prev",
+                if rtl { Icon::Next } else { Icon::Back },
+                -1,
+                strings.previous_month,
+            ));
+        let header = if stack_heading {
+            column().w_full().child(center().child(heading)).child(
+                navigation
+                    .justify_between()
                     .child(month_button(
                         "next",
                         if rtl { Icon::Back } else { Icon::Next },
@@ -342,12 +448,41 @@ impl RenderOnce for DatePicker {
                     ))
                     .child(month_button("next-year", Icon::Down, 12, strings.next_year)),
             )
+        } else {
+            navigation
+                .child(center().flex_1().min_w_0().child(heading))
+                .child(month_button(
+                    "next",
+                    if rtl { Icon::Back } else { Icon::Next },
+                    1,
+                    strings.next_month,
+                ))
+                .child(month_button("next-year", Icon::Down, 12, strings.next_year))
+        };
+        let cell_width = ((f32::from(width) - 16.) / 7.).floor();
+        let weekday_style = calendar_labels(
+            w,
+            t.typography.body_small,
+            cell_width - 2.,
+            names.map(SharedString::from),
+        );
+        let mut panel = column()
+            .id(self.id.clone())
+            .role(Role::Group)
+            .aria_label(title)
+            .w(width)
+            .max_w_full()
+            .p(px(8.))
+            .rounded(px(t.corners.large))
+            .bg(c.surface_container)
+            .text_color(c.on_surface)
+            .child(header)
             .child(row().w_full().children((0..7).map(|i| {
                 center()
                     .flex_1()
-                    .h(px(32.))
+                    .h(px(32_f32.max(t.typography.body_small.line_height + 8.)))
                     .text_color(c.on_surface_variant)
-                    .type_style(t.typography.body_small)
+                    .type_style(weekday_style)
                     .child(names[(i + usize::from(monday)) % 7])
             })));
         // Keep one tab stop for the calendar, even when the selected day
@@ -372,14 +507,30 @@ impl RenderOnce for DatePicker {
             })
             .read(cx)
             .clone();
+        let day_height = t
+            .pickers
+            .day_height
+            .unwrap_or(40.)
+            .max(t.typography.label_large.line_height + 8.)
+            .max(t.minimum_target());
         let days = first.days_in_month();
+        let numbers = (1..=days)
+            .map(|day| SharedString::from(day.to_string()))
+            .collect::<Vec<_>>();
+        let number_style = calendar_labels(
+            w,
+            t.typography.label_large,
+            cell_width.min(day_height) - 4.,
+            numbers.iter().cloned(),
+        );
+
         let year = first.year();
         let month = first.month();
         for week in 0..(offset + days + 6) / 7 {
             let mut week_row = row().w_full();
             for weekday in 0..7 {
                 let day = week * 7 + weekday + 1 - offset;
-                let mut cell = center().flex_1().min_w_0().h(px(44.));
+                let mut cell = center().flex_1().min_w_0().h(px(44_f32.max(day_height)));
                 if (1..=days).contains(&day)
                     && let Ok(date) = Date::new(year, month, day)
                 {
@@ -403,8 +554,12 @@ impl RenderOnce for DatePicker {
                     if highlight > 0. {
                         cell = cell.bg(c.secondary_container.opacity(highlight))
                     }
-                    let bg = c.primary.opacity(amount);
-                    let fg = mix_color(c.on_surface, c.on_primary, amount);
+                    let bg = t.pickers.selected.unwrap_or(c.primary).opacity(amount);
+                    let fg = mix_color(
+                        c.on_surface,
+                        t.pickers.foreground.unwrap_or(c.on_primary),
+                        amount,
+                    );
                     let change = self.change.clone();
                     let focus = active_focus.clone();
                     let month = self.range.map(|_| state.clone());
@@ -437,14 +592,14 @@ impl RenderOnce for DatePicker {
                     cell = cell.child(
                         target(el, fg, bg, disabled, t)
                             .aria_selected(active || inside)
-                            .size(px(40.))
+                            .size(px(day_height))
                             .max_w_full()
                             .rounded_full()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .type_style(t.typography.label_large)
-                            .child(day.to_string()),
+                            .type_style(number_style)
+                            .child(numbers[(day - 1) as usize].clone()),
                     );
                 }
                 week_row = week_row.child(cell);
@@ -463,6 +618,65 @@ pub enum TimePickerMode {
     Dial,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct TimePickerOptions {
+    pub mode: TimePickerMode,
+    pub twelve_hour: Option<bool>,
+    pub minute_step: u8,
+    pub switch_modes: bool,
+}
+impl Default for TimePickerOptions {
+    fn default() -> Self {
+        Self {
+            mode: TimePickerMode::Scroll,
+            twelve_hour: None,
+            minute_step: 1,
+            switch_modes: true,
+        }
+    }
+}
+#[derive(Clone)]
+struct TimeDraft {
+    mode: TimePickerMode,
+    time: Time,
+    parts: [String; 2],
+}
+impl TimeDraft {
+    fn new(mode: TimePickerMode, time: Time, twelve: bool) -> Self {
+        let h = if twelve {
+            (time.hour() + 11) % 12 + 1
+        } else {
+            time.hour()
+        };
+        Self {
+            mode,
+            time,
+            parts: [format!("{h:02}"), format!("{:02}", time.minute())],
+        }
+    }
+    fn parse(&self, twelve: bool, step: u8) -> Option<Time> {
+        let mut h = self.parts[0].parse::<i8>().ok()?;
+        let m = self.parts[1].parse::<i8>().ok()?;
+        if twelve {
+            if !(1..=12).contains(&h) {
+                return None;
+            }
+            h = h % 12 + self.time.hour() / 12 * 12;
+        }
+        if !(0..60).contains(&m) || !(m as u8).is_multiple_of(step) {
+            return None;
+        }
+        self.time.with().hour(h).minute(m).build().ok()
+    }
+}
+fn minute_step(n: u8) -> u8 {
+    assert!(
+        (1..=60).contains(&n) && 60u8.is_multiple_of(n),
+        "minute step must divide an hour"
+    );
+    n
+}
+
 /// Local civil time. Edits preserve seconds and subsecond precision.
 #[derive(maui::IntoElement)]
 pub struct TimePicker {
@@ -471,6 +685,7 @@ pub struct TimePicker {
     change: Change<Time>,
     twelve_hour: Option<bool>,
     mode: TimePickerMode,
+    step: u8,
 }
 impl TimePicker {
     pub fn new(
@@ -484,6 +699,7 @@ impl TimePicker {
             change: Rc::new(change),
             twelve_hour: None,
             mode: TimePickerMode::Scroll,
+            step: 1,
         }
     }
     pub fn show(
@@ -493,9 +709,122 @@ impl TimePicker {
         w: &mut Window,
         cx: &mut App,
     ) -> ui::Presentation<Time> {
-        Dialog::pick(title, time, w, cx, move |t, edit| {
-            Self::new("time", t, edit).mode(mode)
-        })
+        Self::show_with(
+            title,
+            time,
+            TimePickerOptions {
+                mode,
+                ..Default::default()
+            },
+            w,
+            cx,
+        )
+    }
+    pub fn minute_step(mut self, n: u8) -> Self {
+        self.step = minute_step(n);
+        self
+    }
+    pub fn show_with(
+        title: impl Into<SharedString>,
+        time: Time,
+        opt: TimePickerOptions,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<Time> {
+        let strings = *MaterialStrings::current(w, cx);
+        let handle = w.window_handle();
+        let twelve = opt.twelve_hour.unwrap_or(strings.twelve_hour);
+        let step = minute_step(opt.minute_step);
+        let modes = [
+            TimePickerMode::Scroll,
+            TimePickerMode::Input,
+            TimePickerMode::Dial,
+        ];
+        let initial = TimeDraft::new(opt.mode, time, twelve);
+        Dialog::pick_mapped(
+            title,
+            initial,
+            w,
+            cx,
+            move |d| d.parse(twelve, step),
+            move |draft, edit| {
+                let edit = Rc::new(edit);
+                let mode = draft.mode;
+                let parsed = draft.parse(twelve, step);
+                let mut panel = column().w_full().gap(px(12.));
+                if opt.switch_modes {
+                    let edit = edit.clone();
+                    let time = parsed.unwrap_or(draft.time);
+                    panel = panel.child(ModeSelector(SegmentedButton::new(
+                        "mode",
+                        strings.time_modes,
+                        mode as usize,
+                        move |i, w, cx| edit(TimeDraft::new(modes[i], time, twelve), w, cx),
+                    )));
+                }
+                if mode != TimePickerMode::Input {
+                    return panel.child(
+                        Self::new("time", draft.time, move |t, w, cx| {
+                            edit(TimeDraft::new(mode, t, twelve), w, cx)
+                        })
+                        .mode(mode)
+                        .twelve_hour(twelve)
+                        .minute_step(step),
+                    );
+                }
+                for (i, label) in [strings.hour, strings.minute].into_iter().enumerate() {
+                    let change = edit.clone();
+                    let state = draft.clone();
+                    let (min, max, spacing) = if i == 1 {
+                        (0, 60 - step, step)
+                    } else if twelve {
+                        (1, 12, 1)
+                    } else {
+                        (0, 23, 1)
+                    };
+                    let valid = draft.parts[i]
+                        .parse::<u8>()
+                        .is_ok_and(|v| (min..=max).contains(&v) && v.is_multiple_of(spacing));
+                    panel = panel.child(
+                        TextField::new(("time-field", i), draft.parts[i].clone(), move |s, cx| {
+                            let mut d = state.clone();
+                            d.parts[i] = s;
+                            let change = change.clone();
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, w, cx| change(d, w, cx));
+                            })
+                        })
+                        .label(label)
+                        .max_length(2)
+                        .configuration(maui::TextInputConfiguration {
+                            purpose: maui::TextInputPurpose::Number,
+                            ..Default::default()
+                        })
+                        .when(!valid, |el| {
+                            el.error(format!("{min:02}–{max:02} / {spacing}"))
+                        }),
+                    );
+                }
+                if twelve {
+                    panel = panel.child(SegmentedButton::new(
+                        "period",
+                        strings.period,
+                        usize::from(draft.time.hour() >= 12),
+                        move |i, w, cx| {
+                            let mut d = draft.clone();
+                            d.time = d
+                                .time
+                                .with()
+                                .hour(d.time.hour() % 12 + 12 * i as i8)
+                                .build()
+                                .unwrap();
+                            edit(d, w, cx)
+                        },
+                    ));
+                }
+                panel
+            },
+        )
     }
     pub fn twelve_hour(mut self, enabled: bool) -> Self {
         self.twelve_hour = Some(enabled);
@@ -520,6 +849,7 @@ impl RenderOnce for TimePicker {
             time.hour()
         };
         let (min, max) = if twelve { (1, 12) } else { (0, 23) };
+        let step = i32::from(self.step);
         let updated = move |hour: bool, n: i8| {
             if hour {
                 time.with()
@@ -533,6 +863,8 @@ impl RenderOnce for TimePicker {
                 time.with().minute(n).build()
             }
         };
+        let available = picker_width(w).min(340.) - 32.;
+        let stack = available < (t.typography.label_large.size * 12. + 74.);
         let mut panel = column()
             .id(self.id.clone())
             .w(px(340.))
@@ -546,188 +878,225 @@ impl RenderOnce for TimePicker {
             let hand = w.use_keyed_state((self.id.clone(), "minute-hand"), cx, |_, _| false);
             let minutes = *hand.read(cx);
             let header = hand.clone();
-            panel = panel.child(SegmentedButton::new(
-                "hand",
-                [
-                    format!("{} {h:02}", strings.hour),
-                    format!("{} {:02}", strings.minute, time.minute()),
-                ],
-                usize::from(minutes),
-                move |i, _, cx| {
-                    header.update(cx, |s, cx| {
-                        *s = i != 0;
-                        cx.notify()
-                    })
-                },
-            ));
-            let diameter = (f32::from(w.viewport_size().width) - 48.).clamp(184., 280.);
-            let radius = diameter * 0.5;
-            let ring = |value: i8| {
-                if !minutes && !twelve && value >= 12 {
-                    radius * 0.49
-                } else {
-                    radius - 24.
-                }
-            };
-            let point_at = |value: i8| {
-                let angle =
-                    f32::from(value) / if minutes { 60. } else { 12. } * std::f32::consts::TAU;
-                maui::point(
-                    px(angle.sin() * ring(value)),
-                    px(-angle.cos() * ring(value)),
-                )
-            };
-            let current = if minutes { time.minute() } else { h };
-            // Morph between hands along the shorter arc, including across 12.
-            // Direct pointer updates within the current hand stay one-to-one.
-            let amount = t
-                .motion
-                .sample(
-                    (self.id.clone(), "clock-hand"),
-                    u8::from(minutes) as f32,
-                    t.motion.spatial,
-                    w,
-                    cx,
-                )
-                .clamp(0., 1.);
-            let hours = f32::from(h % 12) / 12.;
-            let arc = (f32::from(time.minute()) / 60. - hours + 0.5).rem_euclid(1.) - 0.5;
-            let angle = (hours + arc * amount) * std::f32::consts::TAU;
-            let outer = radius - 24.;
-            let hour_radius = if !twelve && h >= 12 {
-                radius * 0.49
-            } else {
-                outer
-            };
-            let length = hour_radius + (outer - hour_radius) * amount;
-            let tip = maui::point(px(angle.sin() * length), px(-angle.cos() * length));
-            let mut face = center()
-                .size_full()
-                .rounded_full()
-                .relative()
-                .bg(c.surface_container_highest)
-                .child(
-                    maui::canvas(
-                        |_, _, _| (),
-                        move |bounds, _, w, _| {
-                            let mut path = maui::PathBuilder::stroke(px(2.));
-                            path.move_to(bounds.center());
-                            path.line_to(bounds.center() + tip);
-                            if let Ok(path) = path.build() {
-                                w.paint_path(path, c.primary);
-                            }
-                        },
-                    )
-                    .absolute()
-                    .size_full(),
-                )
-                .child(div().size(px(6.)).rounded_full().bg(c.primary))
-                .child(
-                    div()
-                        .absolute()
-                        .size(px(36.))
-                        .rounded_full()
-                        .bg(c.primary)
-                        .left(px(radius - 18.) + tip.x)
-                        .top(px(radius - 18.) + tip.y),
-                );
-            let n = if minutes || twelve { 12 } else { 24 };
-            for index in 0..n {
-                let value = if minutes {
-                    index * 5
-                } else if twelve && index == 0 {
-                    12
-                } else {
-                    index
-                };
-                let pt = point_at(value);
-                let el = center()
-                    .absolute()
-                    .size(px(32.))
-                    .left(px(radius - 16.) + pt.x)
-                    .top(px(radius - 16.) + pt.y)
-                    .type_style(t.typography.label_large)
-                    .when((pt - tip).magnitude() < 15., |el| {
-                        el.text_color(c.on_primary)
-                    })
-                    .child(format!("{value:02}"));
-                face = face.child(el);
-            }
-            if minutes && current % 5 != 0 {
-                face = face.child(
-                    div()
-                        .absolute()
-                        .size(px(6.))
-                        .rounded_full()
-                        .bg(c.on_primary)
-                        .left(px(radius - 3.) + tip.x)
-                        .top(px(radius - 3.) + tip.y),
-                );
-            }
-            let change = self.change.clone();
-            let scale = if minutes {
-                ValueRange::new(0., 59.)
-            } else {
-                ValueRange::new(min.into(), max.into())
-            };
-            let mut range = ui::RangeControl::new(
-                "dial",
-                if minutes {
-                    strings.minute
-                } else {
-                    strings.hour
-                },
-                scale.step(1.),
-                current.into(),
-                move |v, _, w, cx| {
-                    if let Ok(next) = updated(!minutes, v as i8) {
-                        change(next, w, cx);
-                    }
-                },
-            )
-            .value_at(move |b, p| {
-                let d = p - b.center();
-                let (x, y) = (f32::from(d.x), f32::from(d.y));
-                if x.hypot(y) < 6. {
-                    return f64::from(current);
-                }
-                let angle = x.atan2(-y) / std::f32::consts::TAU;
-                let ticks = if minutes { 60 } else { 12 };
-                let value = (angle * ticks as f32).round() as i32;
-                let value = value.rem_euclid(ticks);
-                if minutes {
-                    value.into()
-                } else if twelve {
-                    if value == 0 { 12. } else { value.into() }
-                } else if x.hypot(y) < radius * 0.745 - 12. {
-                    f64::from(value + 12)
-                } else {
-                    value.into()
-                }
-            });
-            if !minutes {
-                range = range.on_release(move |_, cx| {
-                    hand.update(cx, |s, cx| {
-                        *s = true;
-                        cx.notify()
-                    })
-                });
-            }
-            let dial = range
-                .render_with(
-                    w,
-                    cx,
-                    |_, _| face.into_any_element(),
-                    |el| {
-                        el.size_full()
-                            .left_0()
-                            .rounded_full()
-                            .focus_visible(move |s| s.border_2().border_color(c.primary))
+            panel = panel.child(
+                SegmentedButton::new(
+                    "hand",
+                    [
+                        format!("{} {h:02}", strings.hour),
+                        format!("{} {:02}", strings.minute, time.minute()),
+                    ],
+                    usize::from(minutes),
+                    move |i, _, cx| {
+                        header.update(cx, |s, cx| {
+                            *s = i != 0;
+                            cx.notify()
+                        })
                     },
                 )
-                .size(px(diameter))
-                .flex_none();
-            panel = panel.child(center().child(dial));
+                .vertical(stack),
+            );
+            let change = self.change.clone();
+            let face = maui::container_query(move |size, w, cx| {
+                let diameter = f32::from(size.width.min(size.height)).max(1.);
+                let radius = diameter * 0.5;
+                let ring = |value: i8| {
+                    if !minutes && !twelve && value >= 12 {
+                        radius * 0.49
+                    } else {
+                        radius - 24.
+                    }
+                };
+                let point_at = |value: i8| {
+                    let angle =
+                        f32::from(value) / if minutes { 60. } else { 12. } * std::f32::consts::TAU;
+                    maui::point(
+                        px(angle.sin() * ring(value)),
+                        px(-angle.cos() * ring(value)),
+                    )
+                };
+                let current = if minutes { time.minute() } else { h };
+                // Morph between hands along the shorter arc, including across 12.
+                // Direct pointer updates within the current hand stay one-to-one.
+                let amount = t
+                    .motion
+                    .sample(
+                        (self.id.clone(), "clock-hand"),
+                        u8::from(minutes) as f32,
+                        t.motion.spatial,
+                        w,
+                        cx,
+                    )
+                    .clamp(0., 1.);
+                let hours = f32::from(h % 12) / 12.;
+                let arc = (f32::from(time.minute()) / 60. - hours + 0.5).rem_euclid(1.) - 0.5;
+                let angle = (hours + arc * amount) * std::f32::consts::TAU;
+                let outer = radius - 24.;
+                let hour_radius = if !twelve && h >= 12 {
+                    radius * 0.49
+                } else {
+                    outer
+                };
+                let length = hour_radius + (outer - hour_radius) * amount;
+                let tip = maui::point(px(angle.sin() * length), px(-angle.cos() * length));
+                let mut face = center()
+                    .size_full()
+                    .rounded_full()
+                    .relative()
+                    .bg(c.surface_container_highest)
+                    .child(
+                        maui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, w, _| {
+                                let mut path = maui::PathBuilder::stroke(px(2.));
+                                path.move_to(bounds.center());
+                                path.line_to(bounds.center() + tip);
+                                if let Ok(path) = path.build() {
+                                    w.paint_path(path, c.primary);
+                                }
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(div().size(px(6.)).rounded_full().bg(c.primary))
+                    .child(
+                        div()
+                            .absolute()
+                            .size(px(36.))
+                            .rounded_full()
+                            .bg(c.primary)
+                            .left(px(radius - 18.) + tip.x)
+                            .top(px(radius - 18.) + tip.y),
+                    );
+                let n = if minutes || twelve { 12 } else { 24 };
+                for index in 0..n {
+                    let value = if minutes {
+                        index * 5
+                    } else if twelve && index == 0 {
+                        12
+                    } else {
+                        index
+                    };
+                    let pt = point_at(value);
+                    let text_size = t.typography.label_large.size;
+                    let spacing = ring(value) * std::f32::consts::TAU / 12.;
+                    let sparse =
+                        text_size * 1.5 > spacing || t.typography.label_large.line_height > 32.;
+                    // Keep the full range accessible through the hand and numeric
+                    // readout even when the inner ring only has room for ticks.
+                    if (sparse && index % 3 != 0)
+                        || (text_size * 1.5 > 32. && !minutes && !twelve && value >= 12)
+                    {
+                        face = face.child(
+                            div()
+                                .absolute()
+                                .rounded_full()
+                                .size(px(4.))
+                                .bg(c.on_surface_variant)
+                                .left(px(radius - 2.) + pt.x)
+                                .top(px(radius - 2.) + pt.y),
+                        );
+                        continue;
+                    }
+                    let mut dial_style = t.typography.label_large;
+                    if sparse {
+                        dial_style.size = dial_style.size.min((radius * 0.18).clamp(12., 20.));
+                        dial_style.line_height = dial_style.size * 1.4;
+                    }
+                    let el = center()
+                        .absolute()
+                        .size(px(32.))
+                        .left(px(radius - 16.) + pt.x)
+                        .top(px(radius - 16.) + pt.y)
+                        .type_style(dial_style)
+                        .when((pt - tip).magnitude() < 15., |el| {
+                            el.text_color(c.on_primary)
+                        })
+                        .child(format!("{value:02}"));
+                    face = face.child(el);
+                }
+                if minutes && current % 5 != 0 {
+                    face = face.child(
+                        div()
+                            .absolute()
+                            .size(px(6.))
+                            .rounded_full()
+                            .bg(c.on_primary)
+                            .left(px(radius - 3.) + tip.x)
+                            .top(px(radius - 3.) + tip.y),
+                    );
+                }
+                let scale = if minutes {
+                    ValueRange::new(0., (60 - step).max(1).into())
+                } else {
+                    ValueRange::new(min.into(), max.into())
+                };
+                let mut range = ui::RangeControl::new(
+                    "dial",
+                    if minutes {
+                        strings.minute
+                    } else {
+                        strings.hour
+                    },
+                    scale.step(if minutes { step.into() } else { 1. }),
+                    current.into(),
+                    move |v, _, w, cx| {
+                        if let Ok(next) =
+                            updated(!minutes, if minutes && step == 60 { 0 } else { v as i8 })
+                        {
+                            change(next, w, cx);
+                        }
+                    },
+                )
+                .value_at(move |b, p| {
+                    let d = p - b.center();
+                    let (x, y) = (f32::from(d.x), f32::from(d.y));
+                    if x.hypot(y) < 6. {
+                        return f64::from(current);
+                    }
+                    let angle = x.atan2(-y) / std::f32::consts::TAU;
+                    let ticks = if minutes { 60 } else { 12 };
+                    let value = (angle * ticks as f32).round() as i32;
+                    let value = value.rem_euclid(ticks);
+                    if minutes {
+                        value.into()
+                    } else if twelve {
+                        if value == 0 { 12. } else { value.into() }
+                    } else if x.hypot(y) < radius * 0.745 - 12. {
+                        f64::from(value + 12)
+                    } else {
+                        value.into()
+                    }
+                });
+                if !minutes {
+                    range = range.on_release(move |_, cx| {
+                        hand.update(cx, |s, cx| {
+                            *s = true;
+                            cx.notify()
+                        })
+                    });
+                }
+                range
+                    .render_with(
+                        w,
+                        cx,
+                        |_, _| face.into_any_element(),
+                        |el| {
+                            el.size_full()
+                                .left_0()
+                                .rounded_full()
+                                .focus_visible(move |s| s.border_2().border_color(c.primary))
+                        },
+                    )
+                    .size(px(diameter))
+                    .flex_none()
+            })
+            .w_full()
+            .max_w(px(280.))
+            .h_auto()
+            .aspect_ratio(1.)
+            .flex_none();
+            panel = panel.child(center().w_full().flex_none().child(face));
         } else {
             let part = |id: &'static str,
                         label: &'static str,
@@ -735,27 +1104,39 @@ impl RenderOnce for TimePicker {
                         range: RangeInclusive<i32>,
                         hour: bool| {
                 let change = self.change.clone();
-                let field = ScrollField::new(id, label, range, value.into(), move |n, w, cx| {
-                    if let Ok(next) = updated(hour, n as i8) {
-                        change(next, w, cx)
-                    }
-                })
-                .looping(true)
-                .format(|v| format!("{v:02}").into());
+                let unit = if hour { 1 } else { step };
+                let field =
+                    ScrollField::new(id, label, range, i32::from(value), move |n, w, cx| {
+                        if let Ok(next) = updated(hour, n as i8) {
+                            change(next, w, cx)
+                        }
+                    })
+                    .looping(true)
+                    .step(unit)
+                    .format(|v| format!("{v:02}").into());
                 if self.mode == TimePickerMode::Input {
                     field.input()
                 } else {
                     field
                 }
             };
-            panel = panel.child(
+            let hours = part("hour", strings.hour, h, min..=max, true);
+            let minutes = part("minute", strings.minute, time.minute(), 0..=59, false);
+            let fields = if stack {
+                column()
+                    .w_full()
+                    .gap(px(12.))
+                    .child(row().w_full().child(hours))
+                    .child(row().w_full().child(minutes))
+            } else {
                 row()
                     .w_full()
                     .gap(px(4.))
-                    .child(part("hour", strings.hour, h, min..=max, true))
+                    .child(hours)
                     .child(div().type_style(t.emphasized.headline_medium).child(":"))
-                    .child(part("minute", strings.minute, time.minute(), 0..=59, false)),
-            );
+                    .child(minutes)
+            };
+            panel = panel.child(fields);
         }
         if twelve {
             panel = panel.child(SegmentedButton::new(
@@ -774,7 +1155,7 @@ impl RenderOnce for TimePicker {
 }
 
 /// A civil date interval. The first activation sets an anchor and the next
-/// completes an inclusive interval in either direction.
+/// completes the interval. Choosing an earlier date starts a new interval.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateRange {
     start: Date,
@@ -800,7 +1181,7 @@ impl DateRange {
         (self.start..=self.end.unwrap_or(self.start)).contains(&date)
     }
     pub fn select(self, date: Date) -> Self {
-        if self.end.is_some() {
+        if self.end.is_some() || date < self.start {
             Self::starting(date)
         } else {
             Self::new(self.start, date)
@@ -823,13 +1204,79 @@ impl DateRangePicker {
         w: &mut Window,
         cx: &mut App,
     ) -> ui::Presentation<DateRange> {
+        Self::show_with(title, range, Default::default(), w, cx)
+    }
+    pub fn range_selectable(mut self, f: impl Fn(Date, DateRange) -> bool + 'static) -> Self {
+        let range = self.0.range.unwrap();
+        let predicate = self.0.predicate.take();
+        self.0.predicate = Some(Rc::new(move |d| {
+            predicate.as_ref().is_none_or(|p| p(d)) && f(d, range)
+        }));
+        self
+    }
+    pub fn show_with(
+        title: impl Into<SharedString>,
+        range: DateRange,
+        opt: DatePickerOptions,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<DateRange> {
+        let validate = opt.clone();
+        if opt.mode == DateEntryMode::Input {
+            let s = *MaterialStrings::current(w, cx);
+            let handle = w.window_handle();
+            let fields = [
+                s.format_date(range.start),
+                range.end.map(|d| s.format_date(d)).unwrap_or_default(),
+            ];
+            let parse = move |v: &[String; 2]| {
+                let start = s.parse_date(&v[0])?;
+                let end = s.parse_date(&v[1])?;
+                let range = DateRange::new(start, end);
+                (start <= end && validate.valid_range(range)).then_some(range)
+            };
+            let check = parse.clone();
+            return Dialog::pick_mapped(title, fields, w, cx, parse, move |v, edit| {
+                let edit = Rc::new(edit);
+                let invalid = check(&v).is_none();
+                let field = |i: usize, label: &'static str| {
+                    let edit = edit.clone();
+                    let draft = v.clone();
+                    let bad = !v[i].is_empty()
+                        && (!s.parse_date(&v[i]).is_some_and(|d| opt.allows(d))
+                            || (i == 1 && invalid));
+                    TextField::new(("endpoint", i), v[i].clone(), move |value, cx| {
+                        let edit = edit.clone();
+                        let mut pair = draft.clone();
+                        pair[i] = value;
+                        cx.defer(move |cx| {
+                            let _ = handle.update(cx, |_, w, cx| edit(pair, w, cx));
+                        })
+                    })
+                    .label(label)
+                    .when(bad, |el| el.error(s.invalid_date))
+                };
+                column()
+                    .w_full()
+                    .gap(px(12.))
+                    .child(field(0, s.start_date))
+                    .child(field(1, s.end_date))
+            });
+        }
         Dialog::pick_if(
             title,
             range,
             w,
             cx,
-            |draft| draft.end().is_some(),
-            |r, edit| Self::new("range", r, edit),
+            move |r| validate.valid_range(*r),
+            move |r, edit| {
+                let mut picker = Self::new("range", r, edit);
+                picker.0 = picker.0.options(opt.clone());
+                if let Some(ok) = opt.range_selectable.clone() {
+                    picker = picker.range_selectable(move |d, r| ok(d, r));
+                }
+                picker
+            },
         )
     }
     pub fn new(
@@ -855,5 +1302,42 @@ impl DateRangePicker {
 impl RenderOnce for DateRangePicker {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         self.0
+    }
+}
+
+#[cfg(test)]
+mod draft_tests {
+    use super::*;
+    #[test]
+    fn earlier_day_restarts_range_and_constraints_apply_to_input() {
+        let start = Date::new(2028, 2, 26).unwrap();
+        let end = Date::new(2028, 2, 29).unwrap();
+        assert_eq!(
+            DateRange::starting(end).select(start),
+            DateRange::starting(start)
+        );
+        let opt = DatePickerOptions {
+            bounds: Some(start..=end),
+            range_selectable: Some(Rc::new(|day, r| day > r.start())),
+            ..Default::default()
+        };
+        assert!(opt.valid_range(DateRange::new(start, end)));
+        assert!(!opt.valid_range(DateRange::new(end, end)));
+        assert!(!opt.valid_range(DateRange::starting(start)));
+    }
+    #[test]
+    fn rejects_invalid_minute_intervals_and_keeps_precision() {
+        let time = Time::new(23, 45, 33, 100).unwrap();
+        let mut d = TimeDraft::new(TimePickerMode::Input, time, true);
+        assert_eq!(d.parse(true, 15), Some(time));
+        d.parts[1] = "35".to_string();
+        assert!(d.parse(true, 15).is_none());
+        d.parts = ["12".into(), "30".into()];
+        let new = d.parse(true, 15).unwrap();
+        assert_eq!(new.hour(), 12);
+        assert_eq!(new.second(), time.second());
+        assert_eq!(new.subsec_nanosecond(), time.subsec_nanosecond());
+        d.parts[0] = "0".to_string();
+        assert!(d.parse(true, 15).is_none());
     }
 }

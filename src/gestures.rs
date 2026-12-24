@@ -1,4 +1,5 @@
 use super::*;
+type RefreshObserver = Rc<dyn Fn(RefreshStatus, &mut App)>;
 use maui::{AccessibleAction, DragDirection, ScrollHandle, TouchPhase};
 type Item = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 
@@ -20,11 +21,31 @@ pub struct Carousel {
     count: usize,
     index: usize,
     item: Item,
+    vertical: bool,
+    reverse: bool,
+    threshold: Option<f32>,
+    progress: Option<ui::PageProgress>,
     layout: CarouselLayout,
     weights: Option<Vec<u32>>,
     change: Change<usize>,
 }
 impl Carousel {
+    pub fn vertical(mut self, value: bool) -> Self {
+        self.vertical = value;
+        self
+    }
+    pub fn reverse(mut self, value: bool) -> Self {
+        self.reverse = value;
+        self
+    }
+    pub fn snap_threshold(mut self, threshold: f32) -> Self {
+        self.threshold = Some(threshold);
+        self
+    }
+    pub fn progress(mut self, progress: &ui::PageProgress) -> Self {
+        self.progress = Some(progress.clone());
+        self
+    }
     pub fn layout(mut self, layout: CarouselLayout) -> Self {
         self.layout = layout;
         self.weights = None;
@@ -56,6 +77,10 @@ impl Carousel {
             index: current.min(count.saturating_sub(1)),
             item: Box::new(move |i, w, cx| item(i, w, cx).into_any_element()),
             change: Rc::new(change),
+            vertical: false,
+            reverse: false,
+            threshold: None,
+            progress: None,
             layout: CarouselLayout::default(),
             weights: None,
         }
@@ -65,7 +90,8 @@ impl RenderOnce for Carousel {
     fn render(mut self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let strings = *MaterialStrings::current(w, cx);
         let (i, count) = (self.index, self.count);
-        let rtl = w.system_preferences().right_to_left;
+        let vertical = self.vertical;
+        let rtl = (!vertical && w.system_preferences().right_to_left) ^ self.reverse;
         let root = column()
             .id(self.id.clone())
             .role(Role::Group)
@@ -101,7 +127,12 @@ impl RenderOnce for Carousel {
             } else {
                 strings.previous_item
             };
-            let icon = if next != rtl { Icon::Next } else { Icon::Back };
+            let icon = match (vertical, next != rtl) {
+                (true, true) => Icon::Down,
+                (true, false) => Icon::Up,
+                (false, true) => Icon::Next,
+                (false, false) => Icon::Back,
+            };
             let step = step.clone();
             IconButton::new(if next { "next" } else { "previous" }, label, icon)
                 .disabled(if next { i + 1 >= count } else { i == 0 })
@@ -137,6 +168,19 @@ impl RenderOnce for Carousel {
             },
             move |i, w, cx| change(i, w, cx),
         );
+        let mut pages = pages
+            .axis(if vertical {
+                maui::Axis::Vertical
+            } else {
+                maui::Axis::Horizontal
+            })
+            .reverse(self.reverse);
+        if let Some(threshold) = self.threshold {
+            pages = pages.snap_threshold(threshold);
+        }
+        if let Some(progress) = self.progress {
+            pages = pages.progress(&progress);
+        }
         let pages = match self.weights {
             Some(weights) => pages.weights(weights),
             None => pages.widths(widths),
@@ -145,11 +189,18 @@ impl RenderOnce for Carousel {
         root.on_key_down(move |e, w, cx| {
             if !e.keystroke.modifiers.modified()
                 && !w.default_prevented()
-                && matches!(e.keystroke.key.as_str(), "left" | "right")
+                && matches!(
+                    (vertical, e.keystroke.key.as_str()),
+                    (false, "left" | "right") | (true, "up" | "down")
+                )
             {
                 w.prevent_default();
                 cx.stop_propagation();
-                keys((e.keystroke.key == "right") != rtl, w, cx);
+                keys(
+                    matches!(e.keystroke.key.as_str(), "right" | "down") != rtl,
+                    w,
+                    cx,
+                );
             }
         })
         .child(
@@ -176,6 +227,9 @@ impl RenderOnce for Carousel {
 /// upward scroll remains a scroll even if it starts at the top of the list.
 #[derive(maui::IntoElement)]
 pub struct PullToRefresh {
+    on_status: Option<RefreshObserver>,
+    indicator: Option<Box<dyn FnOnce(RefreshStatus, f32) -> AnyElement>>,
+    trigger: RefreshTrigger,
     id: ElementId,
     handle: ScrollHandle,
     refreshing: bool,
@@ -184,7 +238,35 @@ pub struct PullToRefresh {
     threshold: f32,
 }
 parent!(PullToRefresh);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshStatus {
+    Idle,
+    Dragging,
+    Armed,
+    Refreshing,
+    Settling,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefreshTrigger {
+    AtEdge,
+    Anywhere,
+}
 impl PullToRefresh {
+    pub fn trigger(mut self, trigger: RefreshTrigger) -> Self {
+        self.trigger = trigger;
+        self
+    }
+    pub fn on_status(mut self, f: impl Fn(RefreshStatus, &mut App) + 'static) -> Self {
+        self.on_status = Some(Rc::new(f));
+        self
+    }
+    pub fn indicator<E: IntoElement>(
+        mut self,
+        f: impl FnOnce(RefreshStatus, f32) -> E + 'static,
+    ) -> Self {
+        self.indicator = Some(Box::new(move |s, p| f(s, p).into_any_element()));
+        self
+    }
     pub fn new(
         id: impl Into<ElementId>,
         handle: &ScrollHandle,
@@ -198,6 +280,9 @@ impl PullToRefresh {
             refresh: Rc::new(refresh),
             children: Vec::new(),
             threshold: 72.,
+            trigger: RefreshTrigger::AtEdge,
+            indicator: None,
+            on_status: None,
         }
     }
     pub fn threshold(mut self, distance: maui::Pixels) -> Self {
@@ -220,6 +305,29 @@ impl RenderOnce for PullToRefresh {
             cx,
         )
         .clamp(0., 1.);
+        let status = if busy {
+            RefreshStatus::Refreshing
+        } else if drag >= 1. {
+            RefreshStatus::Armed
+        } else if drag > 0. {
+            RefreshStatus::Dragging
+        } else if p > 0. {
+            RefreshStatus::Settling
+        } else {
+            RefreshStatus::Idle
+        };
+        if let Some(on_status) = self.on_status {
+            let last =
+                w.use_keyed_state(
+                    (self.id.clone(), "status"),
+                    cx,
+                    |_, _| None::<RefreshStatus>,
+                );
+            if *last.read(cx) != Some(status) {
+                last.update(cx, |s, _| *s = Some(status));
+                cx.defer(move |cx| on_status(status, cx))
+            }
+        }
         let mut root = div()
             .id(self.id.clone())
             .size_full()
@@ -255,8 +363,9 @@ impl RenderOnce for PullToRefresh {
                     w,
                     cx,
                     move |_, _| {
-                        (self.handle.offset().y >= px(0.))
-                            .then_some(maui::DragConstraint::Direction(DragDirection::Down))
+                        (self.trigger == RefreshTrigger::Anywhere
+                            || self.handle.offset().y >= px(0.))
+                        .then_some(maui::DragConstraint::Direction(DragDirection::Down))
                     },
                     move |e, _, w, cx| {
                         let ratio = (f32::from(e.position.y - e.start_position.y) / threshold)
@@ -282,12 +391,17 @@ impl RenderOnce for PullToRefresh {
                     .w_full()
                     .top(px(p * 52. - 40.))
                     .opacity((p * 2.).min(1.))
-                    .child(if busy {
-                        LoadingIndicator::new("refresh", strings.refreshing).contained()
+                    .child(if let Some(indicator) = self.indicator {
+                        indicator(status, p)
+                    } else if busy {
+                        LoadingIndicator::new("refresh", strings.refreshing)
+                            .contained()
+                            .into_any_element()
                     } else {
                         LoadingIndicator::new("refresh", strings.refresh)
                             .contained()
                             .drag_progress(p)
+                            .into_any_element()
                     }),
             )
         })

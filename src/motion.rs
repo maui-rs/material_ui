@@ -1,5 +1,5 @@
 use super::*;
-use maui::{AnimationExt, SpringAnimation, SpringConfig};
+use maui::SpringConfig;
 
 /// How a surface enters and leaves. Travel is relative to the surface,
 /// so the same transition works for a short sheet and a full-height drawer.
@@ -185,11 +185,6 @@ impl MotionScheme {
             })
         })
     }
-    pub(crate) fn enter(self) -> SpringAnimation<f32> {
-        SpringAnimation::new(self.slow_effects)
-            .to(1.)
-            .from(if self.reduced { 1. } else { 0. })
-    }
     pub(crate) fn sample(
         self,
         id: impl Into<ElementId>,
@@ -265,37 +260,10 @@ pub(crate) fn mix_color(from: Hsla, to: Hsla, phase: f32) -> Hsla {
         .into()
 }
 
-/// Fade in a replacement page. The outgoing page leaves the focus and
-/// accessibility trees immediately. Re-rendering the same page does not restart it.
-#[derive(maui::IntoElement)]
-pub struct PageTransition {
-    id: ElementId,
-    page: ElementId,
-    child: AnyElement,
-}
-impl PageTransition {
-    pub fn new(
-        id: impl Into<ElementId>,
-        page: impl Into<ElementId>,
-        child: impl IntoElement,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            page: page.into(),
-            child: child.into_any_element(),
-        }
-    }
-}
-impl RenderOnce for PageTransition {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        div()
-            .id(self.id)
-            .size_full()
-            .child(div().size_full().child(self.child).with_spring(
-                self.page,
-                Theme::current(w, cx).motion.enter(),
-                |el, p| el.opacity(p),
-            ))
+fn page_travel(cx: &App) -> f32 {
+    match cx.platform_info().os {
+        maui::OperatingSystem::Ios => 0.24,
+        _ => 0.08,
     }
 }
 
@@ -318,7 +286,9 @@ impl Navigator {
         cx: &mut App,
         build: impl Fn(ui::Response<T>, &mut Window, &mut App) -> E + 'static,
     ) -> ui::Presentation<T> {
-        w.pop_routes_to(w.route_depth().saturating_sub(1));
+        if !w.try_pop_routes_to(w.route_depth().saturating_sub(1)) {
+            return ui::Presentation::cancelled();
+        }
         Self::push(label, w, cx, build)
     }
     pub fn push<T: 'static, E: IntoElement>(
@@ -336,7 +306,7 @@ impl Navigator {
                 1.
             };
             let frame = t.motion.transient(&response, w, cx);
-            let travel = t.motion.surface.travel(0.08) * direction;
+            let travel = t.motion.surface.travel(page_travel(cx)) * direction;
             let page = div()
                 .size_full()
                 .bg(t.colors.surface)
@@ -353,5 +323,129 @@ impl Navigator {
             .exiting(frame.exiting)
             .dismiss_outside(false)
         })
+    }
+}
+
+pub use maui::ui::RouteStack;
+/// Retains the outgoing page factory until the transition completes.
+#[derive(maui::IntoElement)]
+pub struct PageTransition {
+    id: ElementId,
+    key: ElementId,
+    build: PageFactory,
+    travel: Option<f32>,
+    motion: Option<MotionScheme>,
+}
+type PageFactory = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+struct PageLayers {
+    current: (ElementId, PageFactory),
+    previous: Option<(ElementId, PageFactory)>,
+    track: ui::SpringTrack,
+    direction: f32,
+}
+impl PageTransition {
+    /// Keep both pages alive during a switch. Capture the destination key
+    /// in the builder, so the old page can be rebuilt from live view state.
+    pub fn new<V: 'static, E: IntoElement>(
+        id: impl Into<ElementId>,
+        key: impl Into<ElementId>,
+        cx: &maui::Context<V>,
+        build: impl Fn(&V, &maui::Context<V>) -> E + 'static,
+    ) -> Self {
+        let owner = cx.weak_entity();
+        Self::builder(id, key, move |_, cx| {
+            owner
+                .update(cx, |view, cx| build(view, cx).into_any_element())
+                .unwrap_or_else(|_| div().into_any_element())
+        })
+    }
+    /// Build pages with direct access to the window and application.
+    pub fn builder<E: IntoElement>(
+        id: impl Into<ElementId>,
+        key: impl Into<ElementId>,
+        build: impl Fn(&mut Window, &mut App) -> E + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            key: key.into(),
+            build: Rc::new(move |w, cx| build(w, cx).into_any_element()),
+            travel: None,
+            motion: None,
+        }
+    }
+    pub fn motion(mut self, motion: MotionScheme) -> Self {
+        self.motion = Some(motion);
+        self
+    }
+    /// Fraction of the viewport to travel. Zero uses a cross-fade.
+    pub fn travel(mut self, travel: f32) -> Self {
+        self.travel = Some(travel.clamp(-1., 1.));
+        self
+    }
+}
+impl RenderOnce for PageTransition {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let motion = Theme::current(w, cx).motion.resolve(self.motion);
+        let state = w.use_keyed_state((self.id.clone(), "layers"), cx, |_, _| PageLayers {
+            current: (self.key.clone(), self.build.clone()),
+            previous: None,
+            track: ui::SpringTrack::new(1.),
+            direction: 1.,
+        });
+        let (p, previous, direction) = state.update(cx, |s, cx| {
+            if self.key != s.current.0 {
+                let reverse = s.previous.as_ref().is_some_and(|v| v.0 == self.key);
+                let initial = if reverse {
+                    1. - s.track.sample(1., motion.spring(motion.spatial), w, cx)
+                } else {
+                    0.
+                };
+                s.previous = Some(s.current.clone());
+                s.direction = if reverse { -s.direction } else { 1. };
+                let velocity = if reverse {
+                    -s.track.state().velocity
+                } else {
+                    0.
+                };
+                s.track.set(initial, velocity);
+            }
+            s.current = (self.key.clone(), self.build.clone());
+            let p = s
+                .track
+                .sample(1., motion.spring(motion.spatial), w, cx)
+                .clamp(0., 1.);
+            if p >= 1. {
+                s.previous = None
+            }
+            (p, s.previous.clone(), s.direction)
+        });
+        let distance = direction
+            * motion
+                .surface
+                .travel(self.travel.unwrap_or_else(|| page_travel(cx)))
+            * if w.system_preferences().right_to_left {
+                -1.
+            } else {
+                1.
+            };
+        let mut root = div().id(self.id).relative().size_full().overflow_hidden();
+        if let Some((id, old)) = previous {
+            let old = w.with_id(id.clone(), |w| old(w, cx));
+            root = root.child(div().id(id).absolute().size_full().opacity(1. - p).child(
+                ui::inert(ui::translate(old, move |b| {
+                    maui::point(b.size.width * (-distance * p), px(0.))
+                })),
+            ));
+        }
+        let current = w.with_id(self.key.clone(), |w| (self.build)(w, cx));
+        root.child(
+            div()
+                .id(self.key)
+                .size_full()
+                .opacity(p)
+                .child(ui::translate(current, move |b| {
+                    maui::point(b.size.width * (distance * (1. - p)), px(0.))
+                })),
+        )
     }
 }

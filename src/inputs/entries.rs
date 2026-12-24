@@ -142,6 +142,8 @@ impl DropdownMenu {
         .filter(state.read(cx).is_some() && focus.is_focused(w))
         .track_focus(&focus)
         .disabled(self.disabled);
+        input.menu = self.menu;
+        input.geometry = self.geometry;
         input.rows = self.rows;
         input.select = Some(Rc::new(move |i, w, cx| {
             state.update(cx, |s, cx| {
@@ -184,10 +186,35 @@ impl Autocomplete {
         edit: impl Fn(String, &mut App) + 'static,
         select: impl Fn(T, &mut Window, &mut App) + 'static,
     ) -> RemoteAutocomplete<T> {
+        Self::try_remote(
+            id,
+            query,
+            move |q| {
+                let job = fetch(q);
+                async move { Ok(job.await) }
+            },
+            edit,
+            select,
+        )
+    }
+    pub fn try_remote<
+        T: Clone + 'static,
+        F: Future<Output = Result<Vec<MenuEntry<T>>, SharedString>> + 'static,
+    >(
+        id: impl Into<ElementId>,
+        query: impl Into<String>,
+        fetch: impl Fn(String) -> F + 'static,
+        edit: impl Fn(String, &mut App) + 'static,
+        select: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> RemoteAutocomplete<T> {
         RemoteAutocomplete {
+            editor: None,
+            container: None,
+            status: None,
+            controller: Default::default(),
             id: id.into(),
             query: query.into(),
-            fetch: Box::new(move |q| Box::pin(fetch(q))),
+            fetch: Rc::new(move |q| Box::pin(fetch(q))),
             edit: Rc::new(edit),
             select: Rc::new(select),
             label: "".into(),
@@ -195,16 +222,128 @@ impl Autocomplete {
         }
     }
 }
-type Loader<T> = Box<dyn Fn(String) -> std::pin::Pin<Box<dyn Future<Output = Vec<MenuEntry<T>>>>>>;
+type Loader<T> = Rc<
+    dyn Fn(
+        String,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<MenuEntry<T>>, SharedString>>>>,
+>;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SuggestionStatus {
+    Loading,
+    Empty,
+    Failed(SharedString),
+    Ready,
+}
+type StatusView = Rc<dyn Fn(SuggestionStatus) -> AnyElement>;
+#[derive(Clone, Default)]
+pub struct SuggestionController(Rc<std::cell::Cell<u64>>);
+impl SuggestionController {
+    pub fn refresh(&self, w: &mut Window) {
+        self.0.set(self.0.get().wrapping_add(1));
+        w.refresh()
+    }
+}
 struct Query<T> {
-    text: Option<String>,
+    text: String,
+    generation: u64,
+    status: SuggestionStatus,
     rows: Vec<MenuEntry<T>>,
     task: Option<maui::Task<()>>,
 }
-#[derive(maui::IntoElement)]
-pub struct RemoteAutocomplete<T: Clone + 'static> {
+fn fetch_query<T: Clone + 'static>(
     id: ElementId,
     query: String,
+    fetch: Loader<T>,
+    delay: std::time::Duration,
+    controller: &SuggestionController,
+    w: &mut Window,
+    cx: &mut App,
+) -> (Vec<MenuEntry<T>>, SuggestionStatus) {
+    let generation = controller.0.get();
+    let state = w.use_keyed_state((id, "remote"), cx, |_, _| Query::<T> {
+        text: String::new(),
+        generation,
+        status: SuggestionStatus::Loading,
+        rows: vec![],
+        task: None,
+    });
+    state.update(cx, |s, cx| {
+        if s.task.is_none() || s.text != query || s.generation != generation {
+            s.rows.clear();
+            s.text = query.clone();
+            s.generation = generation;
+            s.status = SuggestionStatus::Loading;
+            s.task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(delay).await;
+                let response = fetch(query.clone()).await;
+                let _ = this.update(cx, |s, cx| {
+                    if s.text == query && s.generation == generation {
+                        s.status = match response {
+                            Ok(rows) => {
+                                s.rows = rows;
+                                if s.rows.is_empty() {
+                                    SuggestionStatus::Empty
+                                } else {
+                                    SuggestionStatus::Ready
+                                }
+                            }
+                            Err(message) => SuggestionStatus::Failed(message),
+                        };
+                        cx.notify()
+                    }
+                });
+            }));
+        }
+        (s.rows.clone(), s.status.clone())
+    })
+}
+fn suggestion_feedback(
+    status: SuggestionStatus,
+    view: Option<&StatusView>,
+    controller: SuggestionController,
+    strings: &MaterialStrings,
+) -> Option<AnyElement> {
+    if status == SuggestionStatus::Ready {
+        return None;
+    }
+    if let Some(view) = view {
+        return Some(view(status));
+    }
+    match status {
+        SuggestionStatus::Failed(message) => Some(
+            row()
+                .id("failure")
+                .role(Role::Alert)
+                .child(message)
+                .child(
+                    Button::new("retry", strings.refresh)
+                        .style(ButtonStyle::Text)
+                        .on_click(move |_, w, _| controller.refresh(w)),
+                )
+                .into_any_element(),
+        ),
+        SuggestionStatus::Loading => {
+            Some(ProgressIndicator::new("loading", strings.refreshing, None).into_any_element())
+        }
+        SuggestionStatus::Empty => Some(
+            div()
+                .id("empty")
+                .role(Role::Status)
+                .child(strings.no_results)
+                .into_any_element(),
+        ),
+        SuggestionStatus::Ready => None,
+    }
+}
+type SuggestionContainer = Box<dyn FnOnce(Autocomplete, Option<AnyElement>) -> AnyElement>;
+#[derive(maui::IntoElement)]
+pub struct RemoteAutocomplete<T: Clone + 'static> {
+    editor: Option<EditorBuilder>,
+    container: Option<SuggestionContainer>,
+    id: ElementId,
+    query: String,
+    controller: SuggestionController,
+    status: Option<StatusView>,
     fetch: Loader<T>,
     edit: TextChange,
     select: Change<T>,
@@ -212,6 +351,35 @@ pub struct RemoteAutocomplete<T: Clone + 'static> {
     delay: std::time::Duration,
 }
 impl<T: Clone + 'static> RemoteAutocomplete<T> {
+    /// Customize the editor independently of remote loading and row builders.
+    pub fn editor<E: IntoElement>(
+        mut self,
+        build: impl FnOnce(AutocompleteEditor) -> E + 'static,
+    ) -> Self {
+        self.editor = Some(Box::new(move |editor| build(editor).into_any_element()));
+        self
+    }
+    /// Place the input and optional status view in an application-defined layout.
+    pub fn container<E: IntoElement>(
+        mut self,
+        build: impl FnOnce(Autocomplete, Option<AnyElement>) -> E + 'static,
+    ) -> Self {
+        self.container = Some(Box::new(move |field, status| {
+            build(field, status).into_any_element()
+        }));
+        self
+    }
+    pub fn controller(mut self, c: &SuggestionController) -> Self {
+        self.controller = c.clone();
+        self
+    }
+    pub fn status<E: IntoElement>(
+        mut self,
+        build: impl Fn(SuggestionStatus) -> E + 'static,
+    ) -> Self {
+        self.status = Some(Rc::new(move |s| build(s).into_any_element()));
+        self
+    }
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = label.into();
         self
@@ -223,30 +391,22 @@ impl<T: Clone + 'static> RemoteAutocomplete<T> {
 }
 impl<T: Clone + 'static> RenderOnce for RemoteAutocomplete<T> {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = w.use_keyed_state((self.id.clone(), "remote"), cx, |_, _| Query::<T> {
-            text: None,
-            rows: vec![],
-            task: None,
-        });
-        let rows = state.update(cx, |s, cx| {
-            if s.text.as_ref() != Some(&self.query) {
-                s.rows.clear();
-                let q = self.query.clone();
-                s.text = Some(q.clone());
-                s.task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(self.delay).await;
-                    let rows = (self.fetch)(q.clone()).await;
-                    let _ = this.update(cx, |s, cx| {
-                        if s.text.as_ref() == Some(&q) {
-                            s.rows = rows;
-                            cx.notify()
-                        }
-                    });
-                }));
-            }
-            s.rows.clone()
-        });
-        Autocomplete::entries(
+        let (rows, status) = fetch_query(
+            self.id.clone(),
+            self.query.clone(),
+            self.fetch,
+            self.delay,
+            &self.controller,
+            w,
+            cx,
+        );
+        let feedback = suggestion_feedback(
+            status,
+            self.status.as_ref(),
+            self.controller,
+            MaterialStrings::current(w, cx),
+        );
+        let mut field = Autocomplete::entries(
             self.id,
             self.query,
             rows,
@@ -254,13 +414,53 @@ impl<T: Clone + 'static> RenderOnce for RemoteAutocomplete<T> {
             move |v, w, cx| (self.select)(v, w, cx),
         )
         .filter(false)
-        .label(self.label)
+        .label(self.label);
+        field.editor = self.editor;
+        if let Some(build) = self.container {
+            build(field, feedback)
+        } else {
+            column()
+                .w_full()
+                .child(field)
+                .children(feedback)
+                .into_any_element()
+        }
     }
 }
 
+type SearchResults = Rc<dyn Fn(&str, Change<SharedString>) -> AnyElement>;
+/// Retain this handle to control the anchor and its current search route.
+#[derive(Clone, Default)]
+pub struct SearchController {
+    anchor: MenuController,
+    route: Rc<std::cell::RefCell<Option<ui::Response<SharedString>>>>,
+    requests: SuggestionController,
+}
+impl SearchController {
+    pub fn open(&self, w: &mut Window, cx: &mut App) {
+        if self.route.borrow().as_ref().is_none_or(|r| r.is_closing()) {
+            self.anchor.open(w, cx)
+        }
+    }
+    pub fn close(&self, w: &mut Window, cx: &mut App) {
+        let answer = self.route.borrow_mut().take();
+        if let Some(r) = answer {
+            r.dismiss(w);
+        } else {
+            self.anchor.close(w, cx)
+        }
+    }
+    pub fn refresh(&self, w: &mut Window) {
+        self.requests.refresh(w)
+    }
+}
 /// Anchored search suggestions with recent queries when the field is empty.
 #[derive(maui::IntoElement)]
 pub struct SearchAnchor {
+    loader: Option<Loader<SharedString>>,
+    requests: SuggestionController,
+    controller: Option<SearchController>,
+    results: Option<SearchResults>,
     field: Autocomplete,
     history: Option<Suggestions>,
     full_screen: bool,
@@ -275,12 +475,49 @@ impl SearchAnchor {
         edit: impl Fn(String, &mut App) + 'static,
     ) -> Self {
         Self {
+            loader: None,
+            requests: Default::default(),
+            controller: None,
+            results: None,
             field: Autocomplete::new(id, query, options, edit),
             history: None,
             full_screen: false,
             empty: None,
             select: None,
         }
+    }
+    /// Load ranked, asynchronous suggestions on the search page.
+    pub fn remote<F: Future<Output = Result<Vec<SharedString>, SharedString>> + 'static>(
+        mut self,
+        fetch: impl Fn(String) -> F + 'static,
+    ) -> Self {
+        self.full_screen = true;
+        self.loader = Some(Rc::new(move |q| {
+            let task = fetch(q);
+            Box::pin(async move {
+                Ok(task
+                    .await?
+                    .into_iter()
+                    .map(|s| MenuEntry::new(s.clone(), s))
+                    .collect())
+            })
+        }));
+        self
+    }
+    pub fn controller(mut self, controller: &SearchController) -> Self {
+        self.requests = controller.requests.clone();
+        self.controller = Some(controller.clone());
+        self
+    }
+    pub fn results<E: IntoElement>(
+        mut self,
+        build: impl Fn(&str, Rc<dyn Fn(SharedString, &mut Window, &mut App)>) -> E + 'static,
+    ) -> Self {
+        self.full_screen = true;
+        self.results = Some(Rc::new(move |q, commit| {
+            build(q, commit).into_any_element()
+        }));
+        self
     }
     /// Open a dedicated search route. Only a committed result changes the
     /// caller's query. Back and Escape leave the original value untouched.
@@ -310,6 +547,14 @@ impl SearchAnchor {
     }
     /// Present the search view programmatically and await a result, if needed.
     pub fn open(&self, w: &mut Window, cx: &mut App) -> ui::Presentation<SharedString> {
+        self.open_with_controller(w, cx, self.controller.as_ref().map(|c| c.route.clone()))
+    }
+    fn open_with_controller(
+        &self,
+        w: &mut Window,
+        cx: &mut App,
+        controller: Option<Rc<std::cell::RefCell<Option<ui::Response<SharedString>>>>>,
+    ) -> ui::Presentation<SharedString> {
         let label = self.field.label.clone();
         let initial = self.field.value.clone();
         let source = self.field.options.clone();
@@ -317,6 +562,9 @@ impl SearchAnchor {
         let edit = self.field.change.clone();
         let choose = self.select.clone();
         let empty = self.empty.clone();
+        let loader = self.loader.clone();
+        let requests = self.requests.clone();
+        let results = self.results.clone();
         Navigator::push(label.clone(), w, cx, move |response, w, cx| {
             let t = Theme::current(w, cx);
             let strings = *MaterialStrings::current(w, cx);
@@ -333,11 +581,41 @@ impl SearchAnchor {
                 s
             });
             let query = draft.read(cx).clone();
+            if let Some(c) = &controller {
+                *c.borrow_mut() = Some(response.clone());
+            }
+            let mut feedback = None;
+            let remote = loader
+                .as_ref()
+                .filter(|_| !query.is_empty() || history.is_none())
+                .map(|load| {
+                    let (entries, status) = fetch_query(
+                        "suggestions".into(),
+                        query.clone(),
+                        load.clone(),
+                        std::time::Duration::from_millis(180),
+                        &requests,
+                        w,
+                        cx,
+                    );
+                    if status != SuggestionStatus::Empty || empty.is_none() {
+                        feedback = suggestion_feedback(status, None, requests.clone(), &strings);
+                    }
+                    Suggestions::new(entries.into_iter().map(|row| row.label))
+                });
             let data = history
                 .as_ref()
                 .filter(|_| query.is_empty())
+                .or(remote.as_ref())
                 .unwrap_or(&source);
-            let options = matches.update(cx, |s, cx| s.options(data, &query, usize::MAX, cx));
+            let options = matches.update(cx, |s, cx| {
+                s.options(
+                    data,
+                    if remote.is_some() { "" } else { &query },
+                    usize::MAX,
+                    cx,
+                )
+            });
             let index = matches.read(cx).highlighted().unwrap_or(0);
             let commit: Change<SharedString> = {
                 let edit = edit.clone();
@@ -413,7 +691,11 @@ impl SearchAnchor {
                 .p(px(8.))
                 .gap(px(8.))
                 .child(input);
-            if let Some(options) = options {
+            if let Some(feedback) = feedback {
+                content = content.child(feedback)
+            } else if let Some(build) = &results {
+                content = content.child(build(&query, commit))
+            } else if let Some(options) = options {
                 if options.is_empty() {
                     content = content.when_some(empty.clone(), |el, message| {
                         el.child(
@@ -464,13 +746,26 @@ impl RenderOnce for SearchAnchor {
             } else {
                 self.field.value.clone().into()
             };
+            let controller = self.controller.take();
+            let route = controller.as_ref().map(|c| c.route.clone());
+            let anchor = Rc::new(self);
+            if let Some(controller) = controller {
+                let action = anchor.clone();
+                let c = controller.route;
+                controller.anchor.bind(move |open, w, cx| {
+                    if open {
+                        let route = action.open_with_controller(w, cx, Some(c.clone()));
+                        route.detach()
+                    }
+                });
+            }
             return target(
                 ui::pressable(
-                    self.field.id.clone(),
+                    anchor.field.id.clone(),
                     Role::Button,
-                    self.field.label.clone(),
+                    anchor.field.label.clone(),
                     false,
-                    move |_, w, cx| self.open(w, cx).detach(),
+                    move |_, w, cx| anchor.open_with_controller(w, cx, route.clone()).detach(),
                 ),
                 t.colors.on_surface,
                 t.colors.surface_container_high,
@@ -488,6 +783,7 @@ impl RenderOnce for SearchAnchor {
             .child(div().min_w_0().truncate().child(text))
             .into_any_element();
         }
+        self.field.menu = self.controller.map(|c| c.anchor);
         self.field.search = true;
         if self.field.value.is_empty()
             && let Some(recent) = self.history

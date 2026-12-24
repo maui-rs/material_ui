@@ -15,11 +15,11 @@ categories = ["gui"]
 [dependencies]
 jiff = "1"
 material-colors = "0.5.0"
-maui = { version = ">=0.9.9", default-features = false }
+maui = { version = ">=0.9.10", default-features = false }
 md-icons = "0.4.0"
 
 [dev-dependencies]
-maui = { version = ">=0.9.9", default-features = false, features = ["test-support"] }
+maui = { version = ">=0.9.10", default-features = false, features = ["test-support"] }
 
 [profile.dev]
 debug = "limited"

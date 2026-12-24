@@ -19,6 +19,15 @@ impl std::ops::Index<&str> for FormValues {
         self.get(name).expect("unknown or non-text form field")
     }
 }
+/// When validation errors are refreshed without submitting the form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutovalidateMode {
+    Disabled,
+    #[default]
+    OnBlur,
+    OnInteraction,
+    Always,
+}
 type Validator = Box<dyn Fn(&FormValues) -> Option<SharedString>>;
 type FieldBuilder = Box<dyn Fn(&FormValues, &Entity<FormState>, &FormField) -> AnyElement>;
 
@@ -61,6 +70,7 @@ pub struct FormField {
     build: Option<FieldBuilder>,
     hint: Option<SharedString>,
     config: TextInputConfiguration,
+    configure: Option<Box<dyn Fn(TextField) -> TextField>>,
     validate: Option<Validator>,
     error: Option<SharedString>,
     touched: bool,
@@ -102,11 +112,66 @@ impl FormField {
             build: None,
             hint: None,
             config: Default::default(),
+            configure: None,
             validate: None,
             error: None,
             touched: false,
             focus: None,
         }
+    }
+    /// Apply the same editor configuration as a standalone TextField.
+    pub fn text_field(mut self, build: impl Fn(TextField) -> TextField + 'static) -> Self {
+        assert!(self.build.is_none(), "expected a text field");
+        self.configure = Some(Box::new(build));
+        self
+    }
+    pub fn dropdown<T: Clone + PartialEq + 'static>(
+        name: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        initial: Option<T>,
+        entries: Vec<MenuEntry<T>>,
+    ) -> TypedFormField<Option<T>> {
+        let name = name.into();
+        Self::typed(name.clone(), label, initial, move |field| {
+            DropdownMenu::entries(
+                name.clone(),
+                field.label,
+                entries.clone(),
+                field.value,
+                move |value, w, cx| (field.change)(Some(value), w, cx),
+            )
+            .track_focus(&field.focus)
+        })
+    }
+    pub fn date(
+        name: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        initial: Date,
+        options: DatePickerOptions,
+    ) -> TypedFormField<Date> {
+        let name = name.into();
+        Self::typed(name.clone(), label, initial, move |field| {
+            let options = options.clone();
+            let change = Rc::new(field.change);
+            Button::new(name.clone(), format!("{} {}", field.label, field.value))
+                .track_focus(&field.focus)
+                .on_click(move |_, w, cx| {
+                    let pick = DatePicker::show_with(
+                        field.label.clone(),
+                        field.value,
+                        options.clone(),
+                        w,
+                        cx,
+                    );
+                    let change = change.clone();
+                    w.spawn(cx, async move |cx| {
+                        if let Some(day) = pick.await {
+                            let _ = cx.update(|w, cx| change(day, w, cx));
+                        }
+                    })
+                    .detach();
+                })
+        })
     }
     pub fn initial(mut self, value: impl Into<String>) -> Self {
         assert!(
@@ -142,6 +207,7 @@ impl FormField {
 /// focus to the first invalid field in display order.
 pub struct FormState {
     fields: Vec<FormField>,
+    mode: AutovalidateMode,
     values: FormValues,
     submit: Option<Submit>,
     pending: Option<Task<()>>,
@@ -157,6 +223,7 @@ impl FormState {
         assert_eq!(values.len(), fields.len(), "duplicate form field name");
         Self {
             fields,
+            mode: Default::default(),
             values: FormValues(values),
             submit: None,
             pending: None,
@@ -203,7 +270,31 @@ impl FormState {
             .iter()
             .any(|f| !(f.equal)(&self.values.0[&f.name], &f.initial))
     }
-    fn validate(&mut self, all: bool) {
+    pub fn autovalidate(mut self, mode: AutovalidateMode) -> Self {
+        self.mode = mode;
+        if mode == AutovalidateMode::Always {
+            self.revalidate(true)
+        }
+        self
+    }
+    pub fn validate(&mut self, cx: &mut Context<Self>) -> bool {
+        self.revalidate(true);
+        cx.notify();
+        self.fields.iter().all(|field| field.error.is_none())
+    }
+    pub fn validate_field(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
+        let Some(field) = self.fields.iter_mut().find(|f| f.name.as_ref() == name) else {
+            return false;
+        };
+        field.touched = true;
+        field.error = field
+            .validate
+            .as_ref()
+            .and_then(|check| check(&self.values));
+        cx.notify();
+        field.error.is_none()
+    }
+    fn revalidate(&mut self, all: bool) {
         for field in &mut self.fields {
             field.touched |= all;
             if field.touched {
@@ -231,13 +322,17 @@ impl FormState {
             .unwrap();
         let value: Value = Rc::new(value);
         if !(field.equal)(entry, &value) {
-            if field.build.is_some() {
+            if self.mode == AutovalidateMode::OnInteraction
+                || (self.mode == AutovalidateMode::OnBlur && field.build.is_some())
+            {
                 field.touched = true
             }
             *entry = value;
             self.pending = None;
             self.failure = None;
-            self.validate(false);
+            if self.mode != AutovalidateMode::Disabled {
+                self.revalidate(false);
+            }
             cx.notify();
         }
         true
@@ -250,6 +345,9 @@ impl FormState {
             f.touched = false;
             f.error = None;
         }
+        if self.mode == AutovalidateMode::Always {
+            self.revalidate(true);
+        }
         cx.notify();
     }
     /// Returns false on a validation error or when already submitting.
@@ -258,7 +356,7 @@ impl FormState {
             if s.is_submitting() {
                 return None;
             }
-            s.validate(true);
+            s.revalidate(true);
             s.failure = None;
             cx.notify();
             if let Some(field) = s.fields.iter().find(|f| f.error.is_some()) {
@@ -334,7 +432,9 @@ impl RenderOnce for Form {
                     let focus = cx.focus_handle().tab_stop(true);
                     let sub = cx.on_blur(&focus, w, move |state, _, cx| {
                         state.fields[index].touched = true;
-                        state.validate(false);
+                        if state.mode != AutovalidateMode::Disabled {
+                            state.revalidate(false);
+                        }
                         cx.notify();
                     });
                     field.focus = Some((focus, sub));
@@ -394,6 +494,9 @@ impl RenderOnce for Form {
                         FormState::submit(&submit, w, cx);
                     }
                 });
+            if let Some(build) = &f.configure {
+                field = build(field);
+            }
             if self.connected && s.fields.len() > 1 {
                 field = field.position(if i == 0 {
                     FieldPosition::First

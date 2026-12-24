@@ -42,7 +42,9 @@ impl ProgressIndicator {
 impl RenderOnce for ProgressIndicator {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::current(w, cx);
-        let c = t.colors;
+        let mut c = t.colors;
+        c.primary = t.progress.active.unwrap_or(c.primary);
+        c.secondary_container = t.progress.track.unwrap_or(c.secondary_container);
         let rtl = w.system_preferences().right_to_left;
         // Report the actual value immediately, independent of the painted track.
         let value = self.value.map(|value| {
@@ -206,6 +208,7 @@ impl RenderOnce for ProgressIndicator {
 /// programmatic scrolling and to reveal individual rows.
 #[derive(maui::IntoElement)]
 pub struct ScrollView {
+    horizontal: bool,
     scrollbar: ScrollbarVisibility,
     id: ElementId,
     children: Vec<AnyElement>,
@@ -213,9 +216,14 @@ pub struct ScrollView {
 }
 parent!(ScrollView);
 impl ScrollView {
+    pub fn horizontal(mut self, value: bool) -> Self {
+        self.horizontal = value;
+        self
+    }
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
+            horizontal: false,
             children: Vec::new(),
             handle: None,
             scrollbar: ScrollbarVisibility::Auto,
@@ -244,31 +252,69 @@ impl RenderOnce for ScrollView {
             .size_full()
             .relative()
             .child(
-                column()
+                div()
+                    .flex()
+                    .when(!self.horizontal, |el| el.flex_col())
                     .id("viewport")
                     .track_scroll(&handle)
-                    .overflow_y_scroll()
+                    .when(!self.horizontal, |el| el.overflow_y_scroll())
+                    .when(self.horizontal, |el| el.overflow_x_scroll())
                     .size_full()
                     .children(self.children),
             )
-            .child(scrollbar(&handle, theme, self.scrollbar))
+            .child(scrollbar(&handle, theme, self.scrollbar, self.horizontal))
     }
 }
 
 fn scrollbar(
-    handle: &ScrollHandle,
+    handle: impl Into<ui::ScrollPosition>,
     theme: Theme,
     visibility: ScrollbarVisibility,
+    horizontal: bool,
 ) -> ui::Scrollbar {
-    let color = theme.colors.on_surface_variant;
-    ui::Scrollbar::new("scrollbar", handle, move |bounds, w, _| {
-        let rect = Bounds::new(
-            bounds.origin + point(px(4.), px(0.)),
-            size(px(5.), bounds.size.height),
-        );
-        w.paint_quad(fill(rect, color.opacity(0.48)).corner_radii(px(3.)));
+    let style = theme.scrollbars;
+    let base = style.thickness.unwrap_or(5.).max(1.);
+    let over = style.hovered.unwrap_or_default();
+    let held = style.dragged.unwrap_or_default();
+    let resolve = move |input: ui::ControlState| {
+        if input.pressed {
+            held
+        } else if input.hovered {
+            over
+        } else {
+            ScrollbarStyle::default()
+        }
+    };
+    // Keep layout and the hit target stable as the painted thumb grows.
+    let widest = base
+        .max(over.thickness.unwrap_or(0.))
+        .max(held.thickness.unwrap_or(0.));
+    let hit = px((widest + 7.).max(12.));
+    ui::Scrollbar::with_state("scrollbar", handle, move |b, input, w, _| {
+        let active = resolve(input);
+        let color = active
+            .thumb
+            .or(style.thumb)
+            .unwrap_or_else(|| theme.colors.on_surface_variant.opacity(0.48));
+        let width = px(active.thickness.unwrap_or(base).max(1.));
+        let inset = (hit - width) * 0.5;
+        let rect = if horizontal {
+            Bounds::new(b.origin + point(px(0.), inset), size(b.size.width, width))
+        } else {
+            Bounds::new(b.origin + point(inset, px(0.)), size(width, b.size.height))
+        };
+        w.paint_quad(fill(rect, color).corner_radii(width * 0.5));
     })
     .visibility(visibility)
+    .horizontal(horizontal)
+    .leading(style.leading.unwrap_or(false))
+    .dimensions(hit, px(style.min_length.unwrap_or(24.)))
+    .track_with_state(move |bounds, input, w, _| {
+        if let Some(color) = resolve(input).track.or(style.track) {
+            w.paint_quad(fill(bounds, color))
+        }
+    })
+    .when_some(style.fade_duration, |bar, d| bar.fade_duration(d))
     .when(theme.motion.reduced, |bar| {
         bar.fade_duration(Duration::ZERO)
     })
@@ -285,7 +331,21 @@ pub struct ListView {
     handle: Option<UniformListScrollHandle>,
 }
 impl ListView {
-    /// The renderer receives the row index and may return any MAUI element.
+    /// Use a retained MAUI list state when item heights depend on their content.
+    pub fn variable<E: IntoElement>(
+        id: impl Into<ElementId>,
+        state: &maui::ListState,
+        mut build: impl FnMut(usize, &mut Window, &mut App) -> E + 'static,
+    ) -> VariableListView {
+        VariableListView {
+            id: id.into(),
+            state: state.clone(),
+            visibility: ScrollbarVisibility::Auto,
+            list: maui::list(state.clone(), move |i, w, cx| {
+                build(i, w, cx).into_any_element()
+            }),
+        }
+    }
     pub fn new<R: IntoElement>(
         id: impl Into<ElementId>,
         count: usize,
@@ -326,6 +386,7 @@ impl RenderOnce for ListView {
             &handle.0.borrow().base_handle,
             Theme::current(w, cx),
             self.scrollbar,
+            false,
         );
         div()
             .id(self.id)
@@ -333,5 +394,34 @@ impl RenderOnce for ListView {
             .relative()
             .child(self.list.track_scroll(&handle).size_full())
             .child(bar)
+    }
+}
+
+#[derive(maui::IntoElement)]
+pub struct VariableListView {
+    id: ElementId,
+    state: maui::ListState,
+    list: maui::List,
+    visibility: ScrollbarVisibility,
+}
+impl VariableListView {
+    pub fn scrollbar(mut self, visibility: ScrollbarVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+}
+impl RenderOnce for VariableListView {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        div()
+            .id(self.id)
+            .size_full()
+            .relative()
+            .child(self.list.size_full())
+            .child(scrollbar(
+                &self.state,
+                Theme::current(w, cx),
+                self.visibility,
+                false,
+            ))
     }
 }

@@ -147,7 +147,7 @@ impl RenderOnce for Material {
             .read(cx)
             .clone()
         });
-        if t.motion.is_disabled() {
+        if t.motion.is_disabled() || t.splash == SplashStyle::None {
             controller.0.splashes.borrow_mut().clear()
         }
         let children = std::mem::take(&mut self.surface.children);
@@ -179,7 +179,7 @@ pub(crate) fn ink(
     w: &mut Window,
     cx: &mut App,
 ) -> Stateful<Div> {
-    if t.motion.is_disabled() {
+    if t.motion.is_disabled() || t.splash == SplashStyle::None {
         return el;
     }
     let local = w.use_keyed_state((id, "ink"), cx, |_, _| MaterialInkController::default());
@@ -234,8 +234,14 @@ impl WidgetStateProperty<(Hsla, Hsla)> {
     /// Local button and ink overrides take precedence over the scope.
     pub fn scope(self, child: impl IntoElement) -> ui::Scope {
         ui::scope(
-            ui::ControlStyle::new(move |state| {
+            ui::ControlStyle::new(move |state, w, cx| {
                 let (bg, fg) = self.resolve(state);
+                let theme = Theme::base(w, cx);
+                let fg = if theme.high_contrast || w.system_preferences().high_contrast {
+                    theme.contrasting_foreground(fg, bg)
+                } else {
+                    fg
+                };
                 maui::StyleRefinement::default().bg(bg).text_color(fg)
             }),
             child,
@@ -260,16 +266,30 @@ impl StateLayer {
             foreground: ink,
             background,
         } = self;
+        let ink = t.foreground_on(ink, background);
+        let overlay = move |amount| {
+            let bg = background.blend(ink.opacity(amount));
+            (bg, t.foreground_on(ink, bg))
+        };
+        let state_layer = move |s: maui::StyleRefinement, (bg, fg)| {
+            let s = s.bg(bg);
+            if t.high_contrast { s.text_color(fg) } else { s }
+        };
+        let focus = t.foreground_on(t.colors.focus_on(background), background);
+        let hover = overlay(t.hover_opacity);
+        let pressed = overlay(t.pressed_opacity);
         el.control_style(true)
             .bg(background)
             .text_color(ink)
             .border_2()
             .border_color(maui::transparent_black())
-            .when(disabled, |el| el.opacity(0.38))
+            .when(disabled, |el| {
+                el.opacity(if t.high_contrast { 0.82 } else { 0.38 })
+            })
             .when(!disabled, |el| {
-                el.hover(move |s| s.bg(background.blend(ink.opacity(t.hover_opacity))))
-                    .active(move |s| s.bg(background.blend(ink.opacity(t.pressed_opacity))))
-                    .focus_visible(move |s| s.border_color(t.colors.focus_on(background)))
+                el.hover(move |s| state_layer(s, hover))
+                    .active(move |s| state_layer(s, pressed))
+                    .focus_visible(move |s| s.border_color(focus))
             })
     }
 }
@@ -282,6 +302,8 @@ pub struct InkResponse {
     radius: Option<f32>,
     contained: Option<bool>,
     action: Option<Action>,
+    double: Option<Action>,
+    secondary: Option<Action>,
     long_press: Option<Dismiss>,
     selected: Option<bool>,
     disabled: bool,
@@ -299,6 +321,8 @@ impl InkResponse {
             radius: None,
             contained: None,
             action: None,
+            double: None,
+            secondary: None,
             long_press: None,
             selected: None,
             disabled: false,
@@ -339,6 +363,20 @@ impl InkResponse {
         self.action = Some(Box::new(action));
         self
     }
+    pub fn on_double_click(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.double = Some(Box::new(f));
+        self
+    }
+    pub fn on_secondary_click(
+        mut self,
+        f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.secondary = Some(Box::new(f));
+        self
+    }
     pub fn on_long_press(mut self, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.long_press = Some(Box::new(action));
         self
@@ -346,7 +384,11 @@ impl InkResponse {
 
     pub(crate) fn build(self, w: &mut Window, cx: &mut App, base: (Hsla, Hsla)) -> Stateful<Div> {
         let t = Theme::current(w, cx);
-        let disabled = self.disabled || (self.action.is_none() && self.long_press.is_none());
+        let disabled = self.disabled
+            || (self.action.is_none()
+                && self.long_press.is_none()
+                && self.double.is_none()
+                && self.secondary.is_none());
         let state = WidgetState {
             input: w.control_state(self.id.clone()),
             disabled,
@@ -379,7 +421,11 @@ impl InkResponse {
             self.label,
             disabled,
             move |e, w, cx| {
-                if let Some(action) = &self.action {
+                if e.click_count() == 2
+                    && let Some(double) = &self.double
+                {
+                    double(e, w, cx)
+                } else if let Some(action) = &self.action {
                     action(e, w, cx)
                 } else if let Some(ref callback) = alternate {
                     callback(w, cx)
@@ -389,7 +435,14 @@ impl InkResponse {
         .relative()
         .when_some(self.selected, |el, selected| el.aria_selected(selected))
         .when(!disabled, |el| {
-            el.when_some(long, |el, callback| {
+            el.when_some(self.secondary, |el, action| {
+                el.on_aux_click(move |e, w, cx| {
+                    if e.is_secondary() {
+                        action(e, w, cx)
+                    }
+                })
+            })
+            .when_some(long, |el, callback| {
                 el.child(ui::long_press_region(move |w, cx| callback(w, cx)))
             })
         })

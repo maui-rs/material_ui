@@ -5,6 +5,19 @@ use super::*;
 pub trait DataTableSource: 'static {
     fn row_count(&self) -> usize;
     fn cell(&self, row: usize, column: usize, w: &mut Window, cx: &mut App) -> AnyElement;
+    fn row_key(&self, row: usize) -> ElementId {
+        row.into()
+    }
+    fn loading(&self) -> bool {
+        false
+    }
+    fn selectable(&self, _row: usize) -> bool {
+        true
+    }
+    /// Selected and selectable counts across all pages, without scanning offscreen rows.
+    fn selection_counts(&self) -> Option<(usize, usize)> {
+        None
+    }
     fn selected(&self, _row: usize) -> bool {
         false
     }
@@ -47,6 +60,8 @@ pub struct DataTable {
     source: Rc<dyn DataTableSource>,
     order: Option<(usize, bool)>,
     select: Option<Change<usize>>,
+    select_all: Option<Change<bool>>,
+    height: Option<f32>,
     handle: Option<maui::ScrollHandle>,
 }
 impl DataTable {
@@ -61,6 +76,8 @@ impl DataTable {
             source,
             order: None,
             select: None,
+            select_all: None,
+            height: None,
             handle: None,
         }
     }
@@ -72,25 +89,79 @@ impl DataTable {
         self.select = Some(Rc::new(change));
         self
     }
+    pub fn row_height(mut self, height: f32) -> Self {
+        self.height = Some(height);
+        self
+    }
+    pub fn on_select_all(mut self, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.select_all = Some(Rc::new(change));
+        self
+    }
     pub fn track(mut self, handle: &maui::ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
         self
     }
     fn page(self, first: usize, count: usize, t: Theme) -> impl IntoElement {
         let c = t.colors;
-        let widths = self
+        let header_bg = t.tables.header.unwrap_or(c.surface_container_low);
+        let keys = self.source.clone();
+        let loading = self.source.loading();
+        let checkboxes = self.select_all.is_some() && self.select.is_some();
+        let counts = self.source.selection_counts();
+        let height = self
+            .height
+            .or(t.tables.row_height)
+            .unwrap_or(52.)
+            .max(t.typography.body_medium.line_height + 12.);
+        let mut widths = self
             .columns
             .iter()
             .map(|col| px(col.width))
             .collect::<Vec<_>>();
+        if checkboxes {
+            widths.insert(0, px(56.));
+        }
         let column_count = widths.len();
         let row_count = self.source.row_count().saturating_add(1);
         let grid = ui::VirtualGrid::new(
             "cells",
             count.saturating_add(1),
-            px(52.),
+            px(height),
             widths,
             move |r, i, w, cx| {
+                if checkboxes && i == 0 {
+                    let el = if r == 0 {
+                        let change = self.select_all.clone().unwrap();
+                        let (selected, total) = counts.unwrap_or_default();
+                        let mut all = Checkbox::new(
+                            "all",
+                            MaterialStrings::current(w, cx).select_all,
+                            total > 0 && selected == total,
+                            move |_, w, cx| change(selected != total, w, cx),
+                        )
+                        .disabled(total == 0);
+                        if selected > 0 && selected < total {
+                            all = all.indeterminate()
+                        }
+                        all
+                    } else {
+                        let row = first + r - 1;
+                        let change = self.select.clone().unwrap();
+                        Checkbox::new(
+                            "select",
+                            format!("{}", row + 1),
+                            self.source.selected(row),
+                            move |_, w, cx| change(row, w, cx),
+                        )
+                        .disabled(!self.source.selectable(row))
+                    };
+                    return center()
+                        .size_full()
+                        .child(el.hide_label())
+                        .into_any_element();
+                }
+                let column = i;
+                let i = i - usize::from(checkboxes);
                 let col = &self.columns[i];
                 let label = col.label.clone();
                 let chosen = r > 0 && self.source.selected(first + r - 1);
@@ -107,7 +178,7 @@ impl DataTable {
                                 move |_, w, cx| sort(next_ascending, w, cx),
                             ),
                             c.on_surface,
-                            c.surface_container_low,
+                            header_bg,
                             false,
                             t,
                         )
@@ -116,7 +187,7 @@ impl DataTable {
                             .id("header")
                             .role(Role::ColumnHeader)
                             .aria_label(label.clone())
-                            .bg(c.surface_container_low)
+                            .bg(header_bg)
                     };
                     let visible = t.motion.state(("sorted", i), current.is_some(), w, cx);
                     let direction = t
@@ -150,9 +221,17 @@ impl DataTable {
                         })
                 } else {
                     let row = first + r - 1;
-                    let amount = w.with_id(row, |w| t.motion.state(("selected", i), chosen, w, cx));
-                    let bg = mix_color(c.surface, c.secondary_container, amount);
-                    let cell = if let Some(select) = self.select.clone() {
+                    let amount = w.with_id(self.source.row_key(row), |w| {
+                        t.motion.state(("selected", i), chosen, w, cx)
+                    });
+                    let bg = mix_color(
+                        c.surface,
+                        t.tables.selected.unwrap_or(c.secondary_container),
+                        amount,
+                    );
+                    let cell = if let Some(select) =
+                        self.select.clone().filter(|_| self.source.selectable(row))
+                    {
                         target(
                             ui::pressable("cell", Role::GridCell, label, false, move |_, w, cx| {
                                 select(row, w, cx)
@@ -174,7 +253,7 @@ impl DataTable {
                 }
                 child
                     .aria_row_index(if r == 0 { 0 } else { first + r })
-                    .aria_column_index(i)
+                    .aria_column_index(column)
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -184,8 +263,17 @@ impl DataTable {
                     .border_b_1()
                     .border_color(c.outline_variant)
                     .focus_visible(|s| s.border_2().border_color(c.primary))
+                    .into_any_element()
             },
-        );
+        )
+        .row_key(move |r| {
+            if r == 0 {
+                "head".into()
+            } else {
+                (keys.row_key(first + r - 1), "row").into()
+            }
+        })
+        .keyboard_navigation(true);
         let grid = if let Some(handle) = self.handle {
             grid.track(&handle)
         } else {
@@ -198,6 +286,9 @@ impl DataTable {
             .aria_column_count(column_count)
             .size_full()
             .text_color(c.on_surface)
+            .when(loading, |el| {
+                el.child(ProgressIndicator::new("loading", "", None))
+            })
             .child(grid)
     }
 }
@@ -213,11 +304,29 @@ impl RenderOnce for DataTable {
 #[derive(maui::IntoElement)]
 pub struct PaginatedDataTable {
     table: DataTable,
+    sizes: Option<(Vec<usize>, Change<usize>)>,
+    ends: bool,
     per_page: usize,
     page: usize,
     change: Change<usize>,
 }
 impl PaginatedDataTable {
+    pub fn first_last(mut self, visible: bool) -> Self {
+        self.ends = visible;
+        self
+    }
+    pub fn page_sizes(
+        mut self,
+        choices: impl IntoIterator<Item = usize>,
+        update: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let mut sizes: Vec<_> = choices.into_iter().filter(|v| *v > 0).collect();
+        sizes.push(self.per_page);
+        sizes.sort_unstable();
+        sizes.dedup();
+        self.sizes = Some((sizes, Rc::new(update)));
+        self
+    }
     pub fn new(
         table: DataTable,
         per_page: usize,
@@ -226,6 +335,8 @@ impl PaginatedDataTable {
     ) -> Self {
         Self {
             table,
+            sizes: None,
+            ends: false,
             per_page: per_page.max(1),
             page,
             change: Rc::new(change),
@@ -243,6 +354,8 @@ impl RenderOnce for PaginatedDataTable {
         let start = page * self.per_page;
         let count = (total - start).min(self.per_page);
         let prev = self.change.clone();
+        let first_page = prev.clone();
+        let last_page = prev.clone();
         let id = self.table.id.clone();
         // The same viewport is reused across pages. Keep horizontal alignment
         // but always start a new page at its header.
@@ -270,6 +383,28 @@ impl RenderOnce for PaginatedDataTable {
             .child(
                 row()
                     .justify_end()
+                    .flex_wrap()
+                    .when_some(self.sizes, |el, (choices, update)| {
+                        el.child(
+                            div().w(px(140.)).child(DropdownMenu::entries(
+                                "page-size",
+                                strings.rows_per_page,
+                                choices
+                                    .into_iter()
+                                    .map(|n| MenuEntry::new(n, n.to_string())),
+                                Some(self.per_page),
+                                move |n, w, cx| update(n, w, cx),
+                            )),
+                        )
+                    })
+                    .when(self.ends, |el| {
+                        el.child(
+                            Button::new("first", "1")
+                                .style(ButtonStyle::Text)
+                                .disabled(page == 0)
+                                .on_click(move |_, w, cx| first_page(0, w, cx)),
+                        )
+                    })
                     .gap(px(8.))
                     .type_style(t.typography.body_small)
                     .child(format!(
@@ -294,7 +429,15 @@ impl RenderOnce for PaginatedDataTable {
                         )
                         .disabled(page >= last)
                         .on_click(move |_, w, cx| (self.change)(page + 1, w, cx)),
-                    ),
+                    )
+                    .when(self.ends, |el| {
+                        el.child(
+                            Button::new("last", (last + 1).to_string())
+                                .style(ButtonStyle::Text)
+                                .disabled(page >= last)
+                                .on_click(move |_, w, cx| last_page(last, w, cx)),
+                        )
+                    }),
             )
     }
 }

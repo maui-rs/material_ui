@@ -56,22 +56,6 @@ pub enum FabColor {
     Surface,
 }
 
-/// Shared defaults. Install on a theme or scope to a single subtree.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ButtonTheme {
-    pub size: ButtonSize,
-    pub shape: ButtonShape,
-    pub style: ButtonStyle,
-    pub icon_width: IconWidth,
-    pub fab_size: FabSize,
-    pub fab_color: FabColor,
-    pub fill: Option<(Hsla, Hsla)>,
-}
-impl ButtonTheme {
-    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
-        ui::scope(self, child)
-    }
-}
 impl ButtonSize {
     pub fn height(self) -> f32 {
         [32., 40., 56., 96., 136.][self as usize]
@@ -134,13 +118,35 @@ pub struct Button {
     content: Option<AnyElement>,
     colors: Option<(Hsla, Hsla)>,
     disabled: bool,
+    focus: Option<maui::FocusHandle>,
+    long_press: Option<Dismiss>,
+    geometry: Option<WidgetStateProperty<ButtonGeometry>>,
     action: Option<Action>,
     icon_only: bool,
     fab: bool,
 }
 pub use maui::ui::WidgetState;
 pub type ButtonState = WidgetState;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ButtonGeometry {
+    pub radius: Option<f32>,
+    pub padding: Option<f32>,
+    pub border: Option<(f32, Hsla)>,
+    pub elevated: Option<bool>,
+}
 impl Button {
+    pub fn track_focus(mut self, focus: &maui::FocusHandle) -> Self {
+        self.focus = Some(focus.clone());
+        self
+    }
+    pub fn on_long_press(mut self, action: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.long_press = Some(Box::new(action));
+        self
+    }
+    pub fn state_geometry(mut self, property: WidgetStateProperty<ButtonGeometry>) -> Self {
+        self.geometry = Some(property);
+        self
+    }
     /// Apply a reusable state property to this button.
     pub fn state_colors(self, property: WidgetStateProperty<(Hsla, Hsla)>) -> Self {
         self.resolve_colors(move |state| property.resolve(state))
@@ -174,6 +180,9 @@ impl Button {
             colors: None,
             disabled: false,
             action: None,
+            focus: None,
+            long_press: None,
+            geometry: None,
             icon_only: false,
             fab: false,
         }
@@ -233,11 +242,11 @@ impl RenderOnce for Button {
         let mut t = Theme::current(w, cx);
         t.motion = t.motion.resolve(self.motion);
         let c = t.colors;
-        let defaults = w.inherited::<ButtonTheme>().copied().unwrap_or(t.buttons);
-        let size = self.size.unwrap_or(defaults.size);
-        let style = self.style.unwrap_or(defaults.style);
-        let shape = self.shape.unwrap_or(defaults.shape);
-        let fab_size = self.fab_size.unwrap_or(defaults.fab_size);
+        let defaults = t.buttons;
+        let size = self.size.or(defaults.size).unwrap_or_default();
+        let style = self.style.or(defaults.style).unwrap_or_default();
+        let shape = self.shape.or(defaults.shape).unwrap_or_default();
+        let fab_size = self.fab_size.or(defaults.fab_size).unwrap_or_default();
         let selected = self.selected == Some(true);
         let active = if self.selected.is_some() {
             t.motion
@@ -254,7 +263,7 @@ impl RenderOnce for Button {
         };
         let palette = |selected| {
             if self.fab {
-                match self.fab_color.unwrap_or(defaults.fab_color) {
+                match self.fab_color.or(defaults.fab_color).unwrap_or_default() {
                     FabColor::PrimaryContainer => (c.primary_container, c.on_primary_container),
                     FabColor::SecondaryContainer => {
                         (c.secondary_container, c.on_secondary_container)
@@ -295,7 +304,7 @@ impl RenderOnce for Button {
             let (to_bg, to_fg) = palette(true);
             (mix_color(bg, to_bg, active), mix_color(fg, to_fg, active))
         });
-        let disabled = self.disabled || self.action.is_none();
+        let disabled = self.disabled || (self.action.is_none() && self.long_press.is_none());
         let input = w.control_state(self.id.clone());
         let inherit = self.resolve.is_none() && self.colors.is_none();
         let (bg, fg) = self.resolve.map_or((bg, fg), |resolve| {
@@ -306,7 +315,23 @@ impl RenderOnce for Button {
                 disabled,
             })
         });
+        let fg = t.foreground_on(fg, bg);
+        let geometry = self
+            .geometry
+            .map(|g| {
+                g.resolve(ButtonState {
+                    error: false,
+                    input,
+                    selected,
+                    disabled,
+                })
+            })
+            .unwrap_or_default();
         let action = self.action;
+        let long = self
+            .long_press
+            .map(Rc::<dyn Fn(&mut Window, &mut App)>::from);
+        let alternate = long.clone();
         let el = ui::pressable(
             self.id.clone(),
             Role::Button,
@@ -315,6 +340,8 @@ impl RenderOnce for Button {
             move |ev, w, cx| {
                 if let Some(action) = &action {
                     action(ev, w, cx)
+                } else if let Some(f) = &alternate {
+                    f(w, cx)
                 }
             },
         );
@@ -373,7 +400,7 @@ impl RenderOnce for Button {
         }
         let [l, r] = radii
             .map(|normal| px((normal + (size.pressed_radius(t.corners) - normal) * p).max(0.)));
-        let width = match self.width.unwrap_or(defaults.icon_width) {
+        let width = match self.width.or(defaults.icon_width).unwrap_or_default() {
             IconWidth::Standard => h,
             IconWidth::Narrow => [28., 32., 48., 64., 88.][size as usize],
             IconWidth::Wide => [40., 52., 72., 128., 184.][size as usize],
@@ -399,6 +426,13 @@ impl RenderOnce for Button {
         };
         let el = target(el, fg, bg, disabled, t)
             .control_style(inherit)
+            .when(!disabled, |el| {
+                el.when_some(self.focus, |el, h| el.track_focus(&h))
+                    .when_some(long, |el, f| {
+                        el.relative()
+                            .child(ui::long_press_region(move |w, cx| f(w, cx)))
+                    })
+            })
             .when_some(self.selected, |el, b| {
                 el.aria_toggled(if b {
                     maui::Toggled::True
@@ -410,12 +444,13 @@ impl RenderOnce for Button {
             .flex()
             .items_center()
             .justify_center()
-            .min_h(px(h))
-            .min_w(px(if self.icon_only && !self.fab {
+            .min_h(px(h.max(t.minimum_target())))
+            .min_w(px((if self.icon_only && !self.fab {
                 width + grow
             } else {
                 h
-            }))
+            })
+            .max(t.minimum_target())))
             .flex_none()
             .gap(px([8., 8., 8., 12., 16.][i]))
             .type_style(typography)
@@ -423,15 +458,25 @@ impl RenderOnce for Button {
             .rounded_bl(l)
             .rounded_tr(r)
             .rounded_br(r)
-            .when(!self.icon_only, |el| el.px(px(padding + grow * 0.5)))
+            .when(!self.icon_only, |el| {
+                el.px(px(geometry.padding.unwrap_or(padding).max(0.) + grow * 0.5))
+            })
             .when(style == ButtonStyle::Outlined && active < 1., |el| {
                 el.border(px([1., 1., 1., 2., 3.][i]))
                     .border_color(c.outline_variant.opacity(1. - active))
             })
             .when(
-                t.elevation && !disabled && (self.fab || style == ButtonStyle::Elevated),
+                t.elevation
+                    && !disabled
+                    && geometry
+                        .elevated
+                        .unwrap_or(self.fab || style == ButtonStyle::Elevated),
                 |el| el.shadow_sm(),
             )
+            .when_some(geometry.radius, |el, r| el.rounded(px(r.max(0.))))
+            .when_some(geometry.border, |el, (width, color)| {
+                el.border(px(width.max(0.))).border_color(color)
+            })
             .when_some(self.icon, |el, icon| {
                 let diameter = if self.fab {
                     [24., 24., 28., 36.][fab_size as usize]
@@ -543,6 +588,18 @@ impl FloatingActionButton {
 macro_rules! delegate_button {
     ($name:ident) => {
         impl $name {
+            pub fn track_focus(mut self, focus: &maui::FocusHandle) -> Self {
+                self.0 = self.0.track_focus(focus);
+                self
+            }
+            pub fn on_long_press(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+                self.0 = self.0.on_long_press(f);
+                self
+            }
+            pub fn state_geometry(mut self, p: WidgetStateProperty<ButtonGeometry>) -> Self {
+                self.0 = self.0.state_geometry(p);
+                self
+            }
             pub fn motion(mut self, motion: MotionScheme) -> Self {
                 self.0 = self.0.motion(motion);
                 self

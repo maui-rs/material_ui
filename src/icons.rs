@@ -79,3 +79,63 @@ pub(crate) fn icon_pair(from: AnyElement, to: AnyElement, diameter: f32, active:
         .when(active < 1., |el| el.child(layer(from, 1. - active)))
         .when(active > 0., |el| el.child(layer(to, active)))
 }
+
+/// Directional navigation actions use the current window and inherited labels.
+#[derive(maui::IntoElement)]
+pub struct NavigationButton {
+    id: ElementId,
+    icon: Icon,
+    open: Option<WindowCallback>,
+}
+impl NavigationButton {
+    pub fn back(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            icon: Icon::Back,
+            open: None,
+        }
+    }
+    pub fn close(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            icon: Icon::Close,
+            open: None,
+        }
+    }
+    pub fn drawer(
+        id: impl Into<ElementId>,
+        open: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            icon: Icon::Menu,
+            open: Some(Rc::new(open)),
+        }
+    }
+}
+impl RenderOnce for NavigationButton {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let strings = MaterialStrings::current(w, cx);
+        let label = match self.icon {
+            Icon::Close => strings.close,
+            Icon::Menu => strings.open_drawer,
+            _ => strings.back,
+        };
+        IconButton::new(self.id, label, self.icon.directional(w)).on_click(move |_, w, cx| {
+            if let Some(open) = &self.open {
+                open(w, cx)
+            } else {
+                Navigator::pop(w);
+            }
+        })
+    }
+}
+impl Icon {
+    pub fn directional(self, w: &Window) -> Self {
+        match (self, w.system_preferences().right_to_left) {
+            (Self::Back, true) => Self::Next,
+            (Self::Next, true) => Self::Back,
+            _ => self,
+        }
+    }
+}
