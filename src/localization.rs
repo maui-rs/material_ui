@@ -5,6 +5,7 @@ use std::collections::HashMap;
 /// of the text direction. Weekdays are listed starting with Sunday.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialStrings {
+    pub clear: &'static str,
     pub remove: &'static str,
     pub close: &'static str,
     pub confirm: &'static str,
@@ -16,6 +17,12 @@ pub struct MaterialStrings {
     pub weekdays: [&'static str; 7],
     pub month_heading: &'static str,
     pub months: [&'static str; 12],
+    pub year: &'static str,
+    pub enter_date: &'static str,
+    pub invalid_date: &'static str,
+    pub date_pattern: &'static str,
+    pub monday_first: bool,
+    pub twelve_hour: bool,
     pub hour: &'static str,
     pub minute: &'static str,
     pub period: [&'static str; 2],
@@ -24,10 +31,15 @@ pub struct MaterialStrings {
     pub next_item: &'static str,
     pub refresh: &'static str,
     pub refreshing: &'static str,
+    pub licenses: &'static str,
+    pub reorder: &'static str,
     pub release_to_refresh: &'static str,
 }
 impl MaterialStrings {
     pub const ENGLISH: Self = Self {
+        licenses: "Licenses",
+        reorder: "Reorder",
+        clear: "Clear",
         remove: "Remove",
         close: "Close",
         confirm: "OK",
@@ -52,6 +64,12 @@ impl MaterialStrings {
             "November",
             "December",
         ],
+        year: "Year",
+        enter_date: "Enter date",
+        invalid_date: "Invalid date",
+        date_pattern: "%Y-%m-%d",
+        monday_first: true,
+        twelve_hour: false,
         hour: "Hour",
         minute: "Minute",
         period: ["AM", "PM"],
@@ -63,6 +81,9 @@ impl MaterialStrings {
         release_to_refresh: "Release to refresh",
     };
     pub const CHINESE: Self = Self {
+        licenses: "许可协议",
+        reorder: "调整顺序",
+        clear: "清空",
         remove: "移除",
         close: "关闭",
         confirm: "确定",
@@ -76,6 +97,12 @@ impl MaterialStrings {
         months: [
             "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12",
         ],
+        year: "年份",
+        enter_date: "输入日期",
+        invalid_date: "日期无效",
+        date_pattern: "%Y/%m/%d",
+        monday_first: true,
+        twelve_hour: false,
         hour: "小时",
         minute: "分钟",
         period: ["上午", "下午"],
@@ -86,6 +113,33 @@ impl MaterialStrings {
         refreshing: "正在刷新",
         release_to_refresh: "松开刷新",
     };
+    pub const EN_US: Self = Self {
+        date_pattern: "%m/%d/%Y",
+        monday_first: false,
+        twelve_hour: true,
+        ..Self::ENGLISH
+    };
+    pub const EN_GB: Self = Self {
+        date_pattern: "%d/%m/%Y",
+        ..Self::ENGLISH
+    };
+    pub fn format_date(&self, date: Date) -> String {
+        date.strftime(self.date_pattern).to_string()
+    }
+    pub fn parse_date(&self, text: &str) -> Option<Date> {
+        Date::strptime(self.date_pattern, text.trim()).ok()
+    }
+    pub fn format_time(&self, time: Time) -> String {
+        if self.twelve_hour {
+            format!(
+                "{} {}",
+                time.strftime("%I:%M"),
+                self.period[usize::from(time.hour() >= 12)]
+            )
+        } else {
+            time.strftime("%H:%M").to_string()
+        }
+    }
     pub fn month_title(&self, date: Date) -> String {
         self.month_heading
             .replace("{year}", &date.year().to_string())
@@ -95,12 +149,10 @@ impl MaterialStrings {
         if let Some(strings) = w.inherited::<Self>() {
             return strings;
         }
-        let locale = w.system_preferences().locale.as_deref().unwrap_or("en");
-        if let Some(locales) = cx.try_global::<Localizations>() {
-            locales.resolve(locale)
-        } else {
-            builtin(locale)
-        }
+        let Some(locales) = cx.try_global::<Localizations>() else {
+            return &Self::ENGLISH;
+        };
+        locales.resolve(w.system_preferences().locale.as_deref().unwrap_or("en"))
     }
     /// Apply to a subtree, including field actions and popup content.
     pub fn scope(self, child: impl IntoElement) -> ui::Scope {
@@ -108,15 +160,22 @@ impl MaterialStrings {
     }
 }
 fn builtin(locale: &str) -> &'static MaterialStrings {
-    if locale
-        .split(['-', '_'])
-        .next()
-        .is_some_and(|s| s.eq_ignore_ascii_case("zh"))
-    {
-        &MaterialStrings::CHINESE
-    } else {
-        &MaterialStrings::ENGLISH
+    let mut parts = locale.split(['-', '_']);
+    let language = parts.next().unwrap_or_default();
+    if language.eq_ignore_ascii_case("zh") {
+        return &MaterialStrings::CHINESE;
     }
+    if language.eq_ignore_ascii_case("en")
+        && let Some(region) = parts.find(|s| s.len() == 2)
+    {
+        if region.eq_ignore_ascii_case("us") {
+            return &MaterialStrings::EN_US;
+        }
+        if region.eq_ignore_ascii_case("gb") {
+            return &MaterialStrings::EN_GB;
+        }
+    }
+    &MaterialStrings::ENGLISH
 }
 
 /// Exact locale, then progressively shorter subtags, then the built-in locale.
@@ -137,11 +196,13 @@ impl Localizations {
                 return strings;
             }
             let Some((prefix, _)) = tag.rsplit_once('-') else {
-                return builtin(tag);
+                return builtin(locale);
             };
             tag = prefix;
         }
     }
+    /// Opt into system locale resolution for the entire application.
+    /// Without a registry, components use English or the nearest explicit scope.
     pub fn install(self, cx: &mut App) {
         cx.set_global(self);
         cx.refresh_windows()

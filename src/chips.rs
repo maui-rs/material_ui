@@ -31,26 +31,23 @@ impl Chip {
         let checked = self.selected == Some(true);
         let mixed = t
             .motion
-            .sample(
-                (self.id.clone(), "selected"),
-                u8::from(checked) as f32,
-                t.motion.fast_effects,
-                w,
-                cx,
-            )
-            .clamp(0., 1.);
+            .state((self.id.clone(), "selected"), checked, w, cx);
         let base = if self.elevated {
             c.surface_container_low
         } else {
             maui::transparent_black()
         };
-        let bg = base.blend(c.secondary_container.opacity(mixed));
-        let ink = if checked {
-            c.on_secondary_container
+        let bg = mix_color(
+            t.chips.background.unwrap_or(base),
+            t.chips.selected.unwrap_or(c.secondary_container),
+            mixed,
+        );
+        let ink = mix_color(c.on_surface_variant, c.on_secondary_container, mixed);
+        let r = px(if self.avatar {
+            18.
         } else {
-            c.on_surface_variant
-        };
-        let r = px(if self.avatar { 18. } else { t.corners.small });
+            t.chips.radius.unwrap_or(t.corners.small)
+        });
         let disabled = self.disabled;
         let mut body = row()
             .id(self.id)
@@ -65,21 +62,30 @@ impl Chip {
             })
             .when(self.elevated && !disabled && t.elevation, |e| e.shadow_sm())
             .when(disabled, |e| e.opacity(0.38));
-        let leading = if checked && !self.avatar {
-            Some(Icon::Check.draw(18., ink).into_any_element())
-        } else {
+        let slot = if self.leading.is_some() { 1. } else { mixed };
+        let leading = if self.avatar || mixed == 0. {
             self.leading
+        } else if let Some(icon) = self.leading {
+            Some(
+                icon_pair(
+                    icon,
+                    Icon::Check.draw(18., ink).into_any_element(),
+                    18.,
+                    mixed,
+                )
+                .into_any_element(),
+            )
+        } else {
+            Some(
+                Icon::Check
+                    .draw(18. * mixed, ink.opacity(mixed))
+                    .into_any_element(),
+            )
         };
         let content = row()
             .min_h(px(30.))
-            .gap(px(6.))
-            .pl(px(if self.avatar {
-                3.
-            } else if leading.is_some() {
-                8.
-            } else {
-                12.
-            }))
+            .gap(px(6. * slot))
+            .pl(px(if self.avatar { 3. } else { 12. - 4. * slot }))
             .pr(px(if self.remove.is_some() { 0. } else { 12. }))
             .children(leading)
             .child(self.label.clone());

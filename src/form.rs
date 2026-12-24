@@ -4,8 +4,51 @@ use maui::{Entity, FocusHandle, Subscription, Task, TextInputConfiguration};
 use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 /// Immutable snapshot passed to validators and submit callbacks.
-pub type FormValues = BTreeMap<SharedString, String>;
-type Validator = Box<dyn Fn(&str, &FormValues) -> Option<SharedString>>;
+#[derive(Clone, Default)]
+pub struct FormValues(BTreeMap<SharedString, Value>);
+type Value = Rc<dyn std::any::Any>;
+impl FormValues {
+    /// Read the original value without converting dates or selections to text.
+    pub fn get<T: 'static>(&self, name: &str) -> Option<&T> {
+        self.0.get(name)?.downcast_ref()
+    }
+}
+impl std::ops::Index<&str> for FormValues {
+    type Output = String;
+    fn index(&self, name: &str) -> &String {
+        self.get(name).expect("unknown or non-text form field")
+    }
+}
+type Validator = Box<dyn Fn(&FormValues) -> Option<SharedString>>;
+type FieldBuilder = Box<dyn Fn(&FormValues, &Entity<FormState>, &FormField) -> AnyElement>;
+
+pub type FieldChange<T> = Box<dyn Fn(T, &mut Window, &mut App)>;
+
+/// A typed field's current value, focus target and write callback.
+pub struct FieldBinding<T> {
+    pub value: T,
+    pub label: SharedString,
+    pub error: Option<SharedString>,
+    pub focus: FocusHandle,
+    pub change: FieldChange<T>,
+}
+
+pub struct TypedFormField<T>(FormField, std::marker::PhantomData<T>);
+impl<T: 'static> TypedFormField<T> {
+    pub fn validate(
+        mut self,
+        check: impl Fn(&T, &FormValues) -> Option<SharedString> + 'static,
+    ) -> Self {
+        let key = self.0.name.clone();
+        self.0.validate = Some(Box::new(move |all| check(all.get(&key).unwrap(), all)));
+        self
+    }
+}
+impl<T> From<TypedFormField<T>> for FormField {
+    fn from(value: TypedFormField<T>) -> Self {
+        value.0
+    }
+}
 type Completion = Pin<Box<dyn Future<Output = Result<(), SharedString>>>>;
 type Submit = Rc<dyn Fn(FormValues, &mut Window, &mut App) -> Option<Completion>>;
 
@@ -13,7 +56,9 @@ type Submit = Rc<dyn Fn(FormValues, &mut Window, &mut App) -> Option<Completion>
 pub struct FormField {
     name: SharedString,
     label: SharedString,
-    initial: String,
+    initial: Value,
+    equal: fn(&Value, &Value) -> bool,
+    build: Option<FieldBuilder>,
     hint: Option<SharedString>,
     config: TextInputConfiguration,
     validate: Option<Validator>,
@@ -22,11 +67,39 @@ pub struct FormField {
     focus: Option<(FocusHandle, Subscription)>,
 }
 impl FormField {
+    /// Build a controlled field of any type. Convert with .into() for mixed forms.
+    pub fn typed<T: Clone + PartialEq + 'static, E: IntoElement>(
+        name: impl Into<SharedString>,
+        label: impl Into<SharedString>,
+        initial: T,
+        render: impl Fn(FieldBinding<T>) -> E + 'static,
+    ) -> TypedFormField<T> {
+        let mut field = Self::new(name, label);
+        field.initial = Rc::new(initial);
+        field.equal = |a, b| a.downcast_ref::<T>() == b.downcast_ref::<T>();
+        field.build = Some(Box::new(move |all, owner, f| {
+            let name = f.name.clone();
+            let owner = owner.clone();
+            render(FieldBinding {
+                value: all.get::<T>(&name).unwrap().clone(),
+                label: f.label.clone(),
+                error: f.error.clone(),
+                focus: f.focus.as_ref().unwrap().0.clone(),
+                change: Box::new(move |value, _, cx| {
+                    owner.update(cx, |s, cx| s.set_value(&name, value, cx));
+                }),
+            })
+            .into_any_element()
+        }));
+        TypedFormField(field, std::marker::PhantomData)
+    }
     pub fn new(name: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
             name: name.into(),
             label: label.into(),
-            initial: String::new(),
+            initial: Rc::new(String::new()),
+            equal: |a, b| a.downcast_ref::<String>() == b.downcast_ref::<String>(),
+            build: None,
             hint: None,
             config: Default::default(),
             validate: None,
@@ -36,7 +109,11 @@ impl FormField {
         }
     }
     pub fn initial(mut self, value: impl Into<String>) -> Self {
-        self.initial = value.into();
+        assert!(
+            self.build.is_none(),
+            "set typed initial values in FormField::typed"
+        );
+        self.initial = Rc::new(value.into());
         self
     }
     pub fn helper(mut self, value: impl Into<SharedString>) -> Self {
@@ -51,7 +128,12 @@ impl FormField {
         mut self,
         check: impl Fn(&str, &FormValues) -> Option<SharedString> + 'static,
     ) -> Self {
-        self.validate = Some(Box::new(check));
+        assert!(
+            self.build.is_none(),
+            "validate typed values before conversion to FormField"
+        );
+        let key = self.name.clone();
+        self.validate = Some(Box::new(move |all| check(&all[&*key], all)));
         self
     }
 }
@@ -68,14 +150,14 @@ pub struct FormState {
 impl FormState {
     pub fn new(fields: impl IntoIterator<Item = FormField>) -> Self {
         let fields: Vec<_> = fields.into_iter().collect();
-        let values: FormValues = fields
+        let values: BTreeMap<_, _> = fields
             .iter()
             .map(|f| (f.name.clone(), f.initial.clone()))
             .collect();
         assert_eq!(values.len(), fields.len(), "duplicate form field name");
         Self {
             fields,
-            values,
+            values: FormValues(values),
             submit: None,
             pending: None,
             failure: None,
@@ -119,7 +201,7 @@ impl FormState {
     pub fn is_dirty(&self) -> bool {
         self.fields
             .iter()
-            .any(|f| self.values[&f.name] != f.initial)
+            .any(|f| !(f.equal)(&self.values.0[&f.name], &f.initial))
     }
     fn validate(&mut self, all: bool) {
         for field in &mut self.fields {
@@ -128,15 +210,30 @@ impl FormState {
                 field.error = field
                     .validate
                     .as_ref()
-                    .and_then(|check| check(&self.values[&field.name], &self.values));
+                    .and_then(|check| check(&self.values));
             }
         }
     }
     pub fn set(&mut self, name: &str, value: String, cx: &mut Context<Self>) -> bool {
-        let Some(entry) = self.values.get_mut(name) else {
+        self.set_value(name, value, cx)
+    }
+    pub fn set_value<T: 'static>(&mut self, name: &str, value: T, cx: &mut Context<Self>) -> bool {
+        let Some(entry) = self.values.0.get_mut(name) else {
             return false;
         };
-        if *entry != value {
+        if !entry.is::<T>() {
+            return false;
+        }
+        let field = self
+            .fields
+            .iter_mut()
+            .find(|f| f.name.as_ref() == name)
+            .unwrap();
+        let value: Value = Rc::new(value);
+        if !(field.equal)(entry, &value) {
+            if field.build.is_some() {
+                field.touched = true
+            }
             *entry = value;
             self.pending = None;
             self.failure = None;
@@ -149,7 +246,7 @@ impl FormState {
         self.pending = None;
         self.failure = None;
         for f in &mut self.fields {
-            self.values.insert(f.name.clone(), f.initial.clone());
+            self.values.0.insert(f.name.clone(), f.initial.clone());
             f.touched = false;
             f.error = None;
         }
@@ -253,6 +350,20 @@ impl RenderOnce for Form {
             .w_full()
             .gap(px(if self.connected { 2. } else { 12. }));
         for (i, f) in s.fields.iter().enumerate() {
+            if let Some(build) = &f.build {
+                body = body.child(build(&s.values, &self.state, f));
+                if let Some(error) = &f.error {
+                    body = body.child(
+                        div()
+                            .id((ElementId::from(f.name.clone()), "error"))
+                            .role(Role::Alert)
+                            .aria_label(error.clone())
+                            .text_color(color)
+                            .child(error.clone()),
+                    );
+                }
+                continue;
+            }
             let owner = self.state.clone();
             let name = f.name.clone();
             let submit = self.state.clone();

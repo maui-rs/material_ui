@@ -252,6 +252,7 @@ impl RenderOnce for ScrollField {
         let shifted = move |amount| Self::shifted(min, max, n, amount, cyclic);
         let mut field = column()
             .id("value")
+            .control_style(true)
             .role(Role::SpinButton)
             .aria_label(self.label.clone())
             .aria_value(format(n))

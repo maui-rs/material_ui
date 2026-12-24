@@ -7,6 +7,7 @@ struct Month {
     shown: Date,
     cursor: Option<Date>,
     selected: Date,
+    search: Option<maui::Task<()>>,
 }
 
 /// A month grid. Civil dates have no time zone and never cross a DST boundary.
@@ -16,7 +17,8 @@ pub struct DatePicker {
     selected: Date,
     allowed: RangeInclusive<Date>,
     change: Change<Date>,
-    monday: bool,
+    monday: Option<bool>,
+    predicate: Option<Rc<dyn Fn(Date) -> bool>>,
     range: Option<DateRange>,
 }
 impl DatePicker {
@@ -30,7 +32,8 @@ impl DatePicker {
             selected,
             allowed: Date::MIN..=Date::MAX,
             change: Rc::new(change),
-            monday: true,
+            monday: None,
+            predicate: None,
             range: None,
         }
     }
@@ -39,9 +42,112 @@ impl DatePicker {
         self.allowed = range;
         self
     }
-    pub fn monday_first(mut self, enabled: bool) -> Self {
-        self.monday = enabled;
+    pub fn selectable(mut self, f: impl Fn(Date) -> bool + 'static) -> Self {
+        self.predicate = Some(Rc::new(f));
         self
+    }
+    pub fn show(
+        title: impl Into<SharedString>,
+        date: Date,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<Date> {
+        Dialog::pick(title, date, w, cx, |d, edit| Self::new("date", d, edit))
+    }
+    pub fn monday_first(mut self, enabled: bool) -> Self {
+        self.monday = Some(enabled);
+        self
+    }
+    fn day_navigation(
+        &self,
+        date: Date,
+        rtl: bool,
+        cursor: maui::Entity<Month>,
+        active_focus: maui::FocusHandle,
+    ) -> impl Fn(&maui::KeyDownEvent, &mut Window, &mut App) + 'static + use<> {
+        let allowed = self.allowed.clone();
+        let predicate = self.predicate.clone();
+        let range = self.range.is_some();
+        let change = self.change.clone();
+        move |e, w, cx| {
+            if e.keystroke.modifiers.modified() {
+                return;
+            }
+            let delta = match e.keystroke.key.as_str() {
+                "left" if rtl => 1.days(),
+                "right" if rtl => (-1).days(),
+                "left" => (-1).days(),
+                "right" => 1.days(),
+                "up" => (-7).days(),
+                "down" => 7.days(),
+                "pageup" => (-1).months(),
+                "pagedown" => 1.months(),
+                _ => return,
+            };
+            cx.stop_propagation();
+            w.prevent_default();
+            cursor.update(cx, |s, _| s.search = None);
+            let Ok(start) = date.checked_add(delta) else {
+                return;
+            };
+            let allowed = allowed.clone();
+            let predicate = predicate.clone();
+            let mut days = std::iter::successors(Some(start), move |day| {
+                if start > date {
+                    day.tomorrow().ok()
+                } else {
+                    day.yesterday().ok()
+                }
+            })
+            .take_while(move |day| allowed.contains(day));
+            let enabled = move |day: &Date| predicate.as_ref().is_none_or(|test| test(*day));
+            let change = change.clone();
+            let owner = cursor.downgrade();
+            let focus = active_focus.clone();
+            let commit = move |day: Date, w: &mut Window, cx: &mut App| {
+                if !focus.is_focused(w) {
+                    return;
+                }
+                if range {
+                    let _ = owner.update(cx, |s, cx| {
+                        s.shown = day.first_of_month();
+                        s.cursor = Some(day);
+                        cx.notify()
+                    });
+                } else {
+                    change(day, w, cx)
+                }
+            };
+            // Most moves are immediate. Longer exclusions are scanned
+            // cooperatively so a new keystroke can cancel the search.
+            for _ in 0..512 {
+                let Some(day) = days.next() else { return };
+                if enabled(&day) {
+                    return commit(day, w, cx);
+                }
+            }
+            let still_active = active_focus.clone();
+            let task = w.spawn(cx, async move |cx| {
+                for (i, day) in days.enumerate() {
+                    if i % 2048 == 0 {
+                        cx.background_executor()
+                            .timer(std::time::Duration::from_millis(1))
+                            .await;
+                        if !cx
+                            .update(|w, _| still_active.is_focused(w))
+                            .unwrap_or(false)
+                        {
+                            return;
+                        }
+                    }
+                    if enabled(&day) {
+                        let _ = cx.update(|w, cx| commit(day, w, cx));
+                        break;
+                    }
+                }
+            });
+            cursor.update(cx, |s, _| s.search = Some(task));
+        }
     }
 }
 impl RenderOnce for DatePicker {
@@ -56,9 +162,11 @@ impl RenderOnce for DatePicker {
             shown: initial,
             cursor: None,
             selected: self.selected,
+            search: None,
         });
         let first = state.update(cx, |s, _| {
             if self.selected != s.selected {
+                s.search = None;
                 s.shown = initial;
                 s.cursor = None;
                 s.selected = self.selected
@@ -81,6 +189,7 @@ impl RenderOnce for DatePicker {
                 .on_click(move |_, _, cx| {
                     if let Some(target) = target {
                         state.update(cx, |s, cx| {
+                            s.search = None;
                             s.shown = target;
                             s.cursor = None;
                             cx.notify()
@@ -88,7 +197,8 @@ impl RenderOnce for DatePicker {
                     }
                 })
         };
-        let offset = if self.monday {
+        let monday = self.monday.unwrap_or(strings.monday_first);
+        let offset = if monday {
             first.weekday().to_monday_zero_offset()
         } else {
             first.weekday().to_sunday_zero_offset()
@@ -96,6 +206,57 @@ impl RenderOnce for DatePicker {
         let names = strings.weekdays;
         let title = strings.month_title(first);
         let width = px(360.).min(w.viewport_size().width);
+        let years = i32::from(self.allowed.start().year())..=i32::from(self.allowed.end().year());
+        let year_state = state.clone();
+        let input_day = self.selected;
+        let limits = self.allowed.clone();
+        let predicate = self.predicate.clone();
+        let set_day = self.change.clone();
+        let edit_day = Button::new("enter-date", strings.enter_date)
+            .style(ButtonStyle::Text)
+            .size(ButtonSize::ExtraSmall)
+            .icon(Icon::Edit)
+            .on_click(move |_, w, cx| {
+                let check = limits.clone();
+                let test = predicate.clone();
+                let valid = move |v: &String| {
+                    strings
+                        .parse_date(v)
+                        .is_some_and(|d| check.contains(&d) && test.as_ref().is_none_or(|p| p(d)))
+                };
+                let validate = valid.clone();
+                let handle = w.window_handle();
+                let result = Dialog::pick_if(
+                    strings.enter_date,
+                    strings.format_date(input_day),
+                    w,
+                    cx,
+                    valid,
+                    move |value, change| {
+                        let invalid = !validate(&value);
+                        let change = Rc::new(change);
+
+                        TextField::new("date-text", value, move |s, cx| {
+                            let change = change.clone();
+                            cx.defer(move |cx| {
+                                let _ = handle.update(cx, |_, w, cx| change(s, w, cx));
+                            })
+                        })
+                        .label(strings.enter_date)
+                        .helper(strings.format_date(input_day))
+                        .when(invalid, |f| f.error(strings.invalid_date))
+                    },
+                );
+                let set_day = set_day.clone();
+                w.spawn(cx, async move |cx| {
+                    if let Some(v) = result.await
+                        && let Some(d) = strings.parse_date(&v)
+                    {
+                        let _ = cx.update(|w, cx| set_day(d, w, cx));
+                    }
+                })
+                .detach();
+            });
         let mut panel = column()
             .id(self.id.clone())
             .role(Role::Group)
@@ -122,11 +283,56 @@ impl RenderOnce for DatePicker {
                         strings.previous_month,
                     ))
                     .child(
-                        center()
-                            .flex_1()
+                        center().flex_1().min_w_0().child(
+                            ui::pressable(
+                                "choose-year",
+                                Role::Button,
+                                strings.year,
+                                years.start() == years.end(),
+                                move |_, w, cx| {
+                                    let years = years.clone();
+                                    let result = Dialog::pick(
+                                        strings.year,
+                                        i32::from(first.year()),
+                                        w,
+                                        cx,
+                                        move |year, change| {
+                                            ScrollField::new(
+                                                "year",
+                                                strings.year,
+                                                years.clone(),
+                                                year,
+                                                change,
+                                            )
+                                        },
+                                    );
+                                    let state = year_state.clone();
+                                    w.spawn(cx, async move |cx| {
+                                        if let Some(year) = result.await {
+                                            let _ = cx.update(|_, cx| {
+                                                state.update(cx, |s, cx| {
+                                                    if let Ok(date) =
+                                                        Date::new(year as i16, first.month(), 1)
+                                                    {
+                                                        s.search = None;
+                                                        s.shown = date;
+                                                        s.cursor = None;
+                                                        cx.notify();
+                                                    }
+                                                })
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                },
+                            )
                             .type_style(t.typography.label_large)
                             .font_weight(FontWeight::MEDIUM)
+                            .rounded(px(t.corners.small))
+                            .hover(move |s| s.bg(c.secondary_container))
+                            .py(px(6.))
                             .child(title),
+                        ),
                     )
                     .child(month_button(
                         "next",
@@ -142,28 +348,30 @@ impl RenderOnce for DatePicker {
                     .h(px(32.))
                     .text_color(c.on_surface_variant)
                     .type_style(t.typography.body_small)
-                    .child(names[(i + usize::from(self.monday)) % 7])
+                    .child(names[(i + usize::from(monday)) % 7])
             })));
         // Keep one tab stop for the calendar, even when the selected day
         // is off screen. Reusing the handle also preserves focus across months.
-        let first_enabled = first.max(*self.allowed.start());
-        let active_day =
-            if self.allowed.contains(&self.selected) && self.selected.first_of_month() == first {
-                self.selected
-            } else {
-                first_enabled
-            };
+        let enabled = |date: &Date| {
+            self.allowed.contains(date) && self.predicate.as_ref().is_none_or(|test| test(*date))
+        };
+        let active_day = state
+            .read(cx)
+            .cursor
+            .into_iter()
+            .chain([self.selected])
+            .find(|d| d.first_of_month() == first && enabled(d))
+            .or_else(|| {
+                (1..=first.days_in_month())
+                    .filter_map(|d| Date::new(first.year(), first.month(), d).ok())
+                    .find(enabled)
+            });
         let active_focus = w
             .use_keyed_state((self.id.clone(), "active-day"), cx, |_, cx| {
                 cx.focus_handle().tab_stop(true)
             })
             .read(cx)
             .clone();
-        let active_day = state
-            .read(cx)
-            .cursor
-            .filter(|d| d.first_of_month() == first && self.allowed.contains(d))
-            .unwrap_or(active_day);
         let days = first.days_in_month();
         let year = first.year();
         let month = first.month();
@@ -175,20 +383,28 @@ impl RenderOnce for DatePicker {
                 if (1..=days).contains(&day)
                     && let Ok(date) = Date::new(year, month, day)
                 {
-                    let disabled = !self.allowed.contains(&date);
+                    let disabled = !enabled(&date);
                     let active = date == self.selected
                         || self
                             .range
                             .is_some_and(|r| r.start == date || r.end == Some(date));
                     let inside = self.range.is_some_and(|r| r.contains(date)) && !disabled;
-                    if inside {
-                        cell = cell.bg(c.secondary_container)
+                    let (amount, highlight) = w.with_id(self.id.clone(), |w| {
+                        w.with_id(date.to_string(), |w| {
+                            let amount = t.motion.state("active-day", active, w, cx);
+                            let highlight = if self.range.is_some() {
+                                t.motion.state("range", inside, w, cx)
+                            } else {
+                                0.
+                            };
+                            (amount, highlight)
+                        })
+                    });
+                    if highlight > 0. {
+                        cell = cell.bg(c.secondary_container.opacity(highlight))
                     }
-                    let (bg, fg) = if active {
-                        (c.primary, c.on_primary)
-                    } else {
-                        (maui::transparent_black(), c.on_surface)
-                    };
+                    let bg = c.primary.opacity(amount);
+                    let fg = mix_color(c.on_surface, c.on_primary, amount);
                     let change = self.change.clone();
                     let focus = active_focus.clone();
                     let month = self.range.map(|_| state.clone());
@@ -209,42 +425,14 @@ impl RenderOnce for DatePicker {
                         },
                     )
                     .tab_stop(false)
-                    .when(date == active_day, |el| {
-                        let allowed = self.allowed.clone();
-                        let cursor = state.clone();
-                        let range = self.range.is_some();
-                        let change = self.change.clone();
-                        el.track_focus(&active_focus).on_key_down(move |e, w, cx| {
-                            if e.keystroke.modifiers.modified() {
-                                return;
-                            }
-                            let delta = match e.keystroke.key.as_str() {
-                                "left" if rtl => 1.days(),
-                                "right" if rtl => (-1).days(),
-                                "left" => (-1).days(),
-                                "right" => 1.days(),
-                                "up" => (-7).days(),
-                                "down" => 7.days(),
-                                "pageup" => (-1).months(),
-                                "pagedown" => 1.months(),
-                                _ => return,
-                            };
-                            cx.stop_propagation();
-                            w.prevent_default();
-                            if let Ok(day) = date.checked_add(delta)
-                                && allowed.contains(&day)
-                            {
-                                if range {
-                                    cursor.update(cx, |s, cx| {
-                                        s.shown = day.first_of_month();
-                                        s.cursor = Some(day);
-                                        cx.notify()
-                                    });
-                                } else {
-                                    change(day, w, cx)
-                                }
-                            }
-                        })
+                    .when(Some(date) == active_day, |el| {
+                        el.track_focus(&active_focus)
+                            .on_key_down(self.day_navigation(
+                                date,
+                                rtl,
+                                state.clone(),
+                                active_focus.clone(),
+                            ))
                     });
                     cell = cell.child(
                         target(el, fg, bg, disabled, t)
@@ -263,7 +451,7 @@ impl RenderOnce for DatePicker {
             }
             panel = panel.child(week_row);
         }
-        panel
+        panel.child(center().child(edit_day))
     }
 }
 
@@ -281,7 +469,7 @@ pub struct TimePicker {
     id: ElementId,
     value: Time,
     change: Change<Time>,
-    twelve_hour: bool,
+    twelve_hour: Option<bool>,
     mode: TimePickerMode,
 }
 impl TimePicker {
@@ -294,12 +482,23 @@ impl TimePicker {
             id: id.into(),
             value,
             change: Rc::new(change),
-            twelve_hour: false,
+            twelve_hour: None,
             mode: TimePickerMode::Scroll,
         }
     }
+    pub fn show(
+        title: impl Into<SharedString>,
+        time: Time,
+        mode: TimePickerMode,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<Time> {
+        Dialog::pick(title, time, w, cx, move |t, edit| {
+            Self::new("time", t, edit).mode(mode)
+        })
+    }
     pub fn twelve_hour(mut self, enabled: bool) -> Self {
-        self.twelve_hour = enabled;
+        self.twelve_hour = Some(enabled);
         self
     }
     pub fn mode(mut self, mode: TimePickerMode) -> Self {
@@ -314,7 +513,7 @@ impl RenderOnce for TimePicker {
         let strings = *MaterialStrings::current(w, cx);
         let time = self.value;
         let pm = time.hour() >= 12;
-        let twelve = self.twelve_hour;
+        let twelve = self.twelve_hour.unwrap_or(strings.twelve_hour);
         let h = if twelve {
             (time.hour() + 11) % 12 + 1
         } else {
@@ -344,7 +543,7 @@ impl RenderOnce for TimePicker {
             .bg(c.surface_container_high)
             .text_color(c.on_surface);
         if self.mode == TimePickerMode::Dial {
-            let hand = w.use_keyed_state((self.id, "minute-hand"), cx, |_, _| false);
+            let hand = w.use_keyed_state((self.id.clone(), "minute-hand"), cx, |_, _| false);
             let minutes = *hand.read(cx);
             let header = hand.clone();
             panel = panel.child(SegmentedButton::new(
@@ -379,7 +578,29 @@ impl RenderOnce for TimePicker {
                 )
             };
             let current = if minutes { time.minute() } else { h };
-            let tip = point_at(current);
+            // Morph between hands along the shorter arc, including across 12.
+            // Direct pointer updates within the current hand stay one-to-one.
+            let amount = t
+                .motion
+                .sample(
+                    (self.id.clone(), "clock-hand"),
+                    u8::from(minutes) as f32,
+                    t.motion.spatial,
+                    w,
+                    cx,
+                )
+                .clamp(0., 1.);
+            let hours = f32::from(h % 12) / 12.;
+            let arc = (f32::from(time.minute()) / 60. - hours + 0.5).rem_euclid(1.) - 0.5;
+            let angle = (hours + arc * amount) * std::f32::consts::TAU;
+            let outer = radius - 24.;
+            let hour_radius = if !twelve && h >= 12 {
+                radius * 0.49
+            } else {
+                outer
+            };
+            let length = hour_radius + (outer - hour_radius) * amount;
+            let tip = maui::point(px(angle.sin() * length), px(-angle.cos() * length));
             let mut face = center()
                 .size_full()
                 .rounded_full()
@@ -426,7 +647,9 @@ impl RenderOnce for TimePicker {
                     .left(px(radius - 16.) + pt.x)
                     .top(px(radius - 16.) + pt.y)
                     .type_style(t.typography.label_large)
-                    .when(value == current, |el| el.text_color(c.on_primary))
+                    .when((pt - tip).magnitude() < 15., |el| {
+                        el.text_color(c.on_primary)
+                    })
                     .child(format!("{value:02}"));
                 face = face.child(el);
             }
@@ -590,6 +813,25 @@ impl DateRange {
 #[derive(maui::IntoElement)]
 pub struct DateRangePicker(DatePicker);
 impl DateRangePicker {
+    pub fn selectable(mut self, f: impl Fn(Date) -> bool + 'static) -> Self {
+        self.0 = self.0.selectable(f);
+        self
+    }
+    pub fn show(
+        title: impl Into<SharedString>,
+        range: DateRange,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> ui::Presentation<DateRange> {
+        Dialog::pick_if(
+            title,
+            range,
+            w,
+            cx,
+            |draft| draft.end().is_some(),
+            |r, edit| Self::new("range", r, edit),
+        )
+    }
     pub fn new(
         id: impl Into<ElementId>,
         range: DateRange,

@@ -1,5 +1,4 @@
 use super::*;
-use maui::{AnimationExt, Bounds, MouseButton, Pixels, Point, canvas, fill, point, size};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ButtonStyle {
@@ -113,58 +112,6 @@ struct GroupEdge {
     redistribution: f32,
 }
 
-/// Material ink feedback is clipped by the owner. Nothing animates before a press.
-fn ink(
-    el: Stateful<Div>,
-    id: ElementId,
-    color: Hsla,
-    t: Theme,
-    w: &mut Window,
-    cx: &mut App,
-) -> Stateful<Div> {
-    if t.motion.is_disabled() {
-        return el;
-    }
-    let state = w.use_keyed_state((id, "ink"), cx, |_, _| (0usize, Point::<Pixels>::default()));
-    let (serial, origin) = *state.read(cx);
-    el.relative()
-        .overflow_hidden()
-        .on_mouse_down(MouseButton::Left, move |ev, _, cx| {
-            state.update(cx, |s, cx| {
-                *s = (s.0.wrapping_add(1), ev.position);
-                cx.notify()
-            });
-        })
-        .when(serial > 0, move |el| {
-            el.child(div().absolute().size_full().with_animation(
-                ("ink", serial),
-                maui::Animation::new(std::time::Duration::from_millis(320)),
-                move |el, progress| {
-                    el.when(progress < 1., |el| {
-                        el.child(
-                            canvas(
-                                |_, _, _| (),
-                                move |bounds, _, w, _| {
-                                    let radius = (bounds.size.width + bounds.size.height)
-                                        * (1. - (1. - progress).powi(3));
-                                    let rect = Bounds::new(
-                                        origin - point(radius, radius),
-                                        size(radius * 2., radius * 2.),
-                                    );
-                                    w.paint_quad(
-                                        fill(rect, color.opacity((1. - progress) * 0.19))
-                                            .corner_radii(radius),
-                                    );
-                                },
-                            )
-                            .size_full(),
-                        )
-                    })
-                },
-            ))
-        })
-}
-
 type ColorResolver = Box<dyn FnOnce(ButtonState) -> (Hsla, Hsla)>;
 
 #[derive(maui::IntoElement)]
@@ -172,6 +119,8 @@ pub struct Button {
     id: ElementId,
     label: SharedString,
     icon: Option<AnyElement>,
+    selected_icon: Option<AnyElement>,
+    motion: Option<MotionScheme>,
     style: Option<ButtonStyle>,
     size: Option<ButtonSize>,
     shape: Option<ButtonShape>,
@@ -189,13 +138,13 @@ pub struct Button {
     icon_only: bool,
     fab: bool,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct ButtonState {
-    pub input: ui::ControlState,
-    pub selected: bool,
-    pub disabled: bool,
-}
+pub use maui::ui::WidgetState;
+pub type ButtonState = WidgetState;
 impl Button {
+    /// Apply a reusable state property to this button.
+    pub fn state_colors(self, property: WidgetStateProperty<(Hsla, Hsla)>) -> Self {
+        self.resolve_colors(move |state| property.resolve(state))
+    }
     /// Resolve the container and content colors from live interaction state.
     pub fn resolve_colors(
         mut self,
@@ -209,6 +158,8 @@ impl Button {
             id: id.into(),
             label: label.into(),
             icon: None,
+            selected_icon: None,
+            motion: None,
             style: None,
             size: None,
             shape: None,
@@ -226,6 +177,11 @@ impl Button {
             icon_only: false,
             fab: false,
         }
+    }
+    /// Override press and toggle motion for this button.
+    pub fn motion(mut self, motion: MotionScheme) -> Self {
+        self.motion = Some(motion);
+        self
     }
     pub fn style(mut self, style: ButtonStyle) -> Self {
         self.style = Some(style);
@@ -274,7 +230,8 @@ impl Button {
 }
 impl RenderOnce for Button {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = Theme::current(w, cx);
+        let mut t = Theme::current(w, cx);
+        t.motion = t.motion.resolve(self.motion);
         let c = t.colors;
         let defaults = w.inherited::<ButtonTheme>().copied().unwrap_or(t.buttons);
         let size = self.size.unwrap_or(defaults.size);
@@ -282,7 +239,20 @@ impl RenderOnce for Button {
         let shape = self.shape.unwrap_or(defaults.shape);
         let fab_size = self.fab_size.unwrap_or(defaults.fab_size);
         let selected = self.selected == Some(true);
-        let (bg, fg) = self.colors.unwrap_or_else(|| {
+        let active = if self.selected.is_some() {
+            t.motion
+                .sample(
+                    (self.id.clone(), "toggle"),
+                    u8::from(selected) as f32,
+                    t.motion.slow_effects,
+                    w,
+                    cx,
+                )
+                .clamp(0., 1.)
+        } else {
+            0.
+        };
+        let palette = |selected| {
             if self.fab {
                 match self.fab_color.unwrap_or(defaults.fab_color) {
                     FabColor::PrimaryContainer => (c.primary_container, c.on_primary_container),
@@ -316,11 +286,21 @@ impl RenderOnce for Button {
                     ButtonStyle::Text => (maui::transparent_black(), c.primary),
                 }
             }
+        };
+        let (bg, fg) = self.colors.unwrap_or_else(|| {
+            if active <= 0. || active >= 1. {
+                return palette(active >= 1.);
+            }
+            let (bg, fg) = palette(false);
+            let (to_bg, to_fg) = palette(true);
+            (mix_color(bg, to_bg, active), mix_color(fg, to_fg, active))
         });
         let disabled = self.disabled || self.action.is_none();
         let input = w.control_state(self.id.clone());
+        let inherit = self.resolve.is_none() && self.colors.is_none();
         let (bg, fg) = self.resolve.map_or((bg, fg), |resolve| {
             resolve(ButtonState {
+                error: false,
                 input,
                 selected,
                 disabled,
@@ -351,7 +331,11 @@ impl RenderOnce for Button {
             w,
             cx,
         );
-        let round = (shape == ButtonShape::Round) != selected;
+        let round = if shape == ButtonShape::Round {
+            1. - active
+        } else {
+            active
+        };
         let normal = if self.fab {
             [
                 t.corners.medium,
@@ -359,22 +343,22 @@ impl RenderOnce for Button {
                 t.corners.large_increased,
                 t.corners.extra_large,
             ][fab_size as usize]
-        } else if round {
-            h * 0.5
         } else {
-            size.square(t.corners)
+            let square = size.square(t.corners);
+            square + (h * 0.5 - square) * round
         };
         let mut radii = [normal; 2];
         let mut grow = 0.;
         let mut split = false;
         if let Some(edge) = self.edge {
             split = edge.split;
-            if edge.connected && !selected {
+            if edge.connected && active < 1. {
                 let inner = if split {
                     t.corners.extra_small
                 } else {
                     t.corners.small
                 };
+                let inner = inner + (normal - inner) * active;
                 if !edge.first {
                     radii[0] = inner;
                 }
@@ -414,6 +398,7 @@ impl RenderOnce for Button {
             size.text(&t)
         };
         let el = target(el, fg, bg, disabled, t)
+            .control_style(inherit)
             .when_some(self.selected, |el, b| {
                 el.aria_toggled(if b {
                     maui::Toggled::True
@@ -439,9 +424,9 @@ impl RenderOnce for Button {
             .rounded_tr(r)
             .rounded_br(r)
             .when(!self.icon_only, |el| el.px(px(padding + grow * 0.5)))
-            .when(style == ButtonStyle::Outlined && !selected, |el| {
+            .when(style == ButtonStyle::Outlined && active < 1., |el| {
                 el.border(px([1., 1., 1., 2., 3.][i]))
-                    .border_color(c.outline_variant)
+                    .border_color(c.outline_variant.opacity(1. - active))
             })
             .when(
                 t.elevation && !disabled && (self.fab || style == ButtonStyle::Elevated),
@@ -455,7 +440,19 @@ impl RenderOnce for Button {
                 } else {
                     size.icon_size()
                 };
-                el.child(ui::scope(IconSize(diameter), icon))
+                let pulse = if t.motion.selection == SelectionTransition::Fade {
+                    0.
+                } else {
+                    0.55 * active * (1. - active) + 0.12 * p
+                };
+                let size = IconSize(diameter * (1. - pulse));
+                if let Some(other) = self.selected_icon {
+                    el.child(ui::scope(size, icon_pair(icon, other, diameter, active)))
+                } else if pulse != 0. {
+                    el.child(center().size(px(diameter)).child(ui::scope(size, icon)))
+                } else {
+                    el.child(ui::scope(size, icon))
+                }
             })
             .when(!self.icon_only, |el| {
                 el.child(
@@ -466,7 +463,7 @@ impl RenderOnce for Button {
         if disabled {
             el
         } else {
-            ink(el, self.id, fg, t, w, cx)
+            ink::ink(el, self.id, fg, true, t, w, cx)
         }
     }
 }
@@ -474,6 +471,11 @@ impl RenderOnce for Button {
 #[derive(maui::IntoElement)]
 pub struct IconButton(Button);
 impl IconButton {
+    /// Cross-fade to this glyph when selected, preserving the hit target.
+    pub fn selected_icon(mut self, icon: impl IntoElement) -> Self {
+        self.0.selected_icon = Some(icon.into_any_element());
+        self
+    }
     pub fn size(mut self, size: ButtonSize) -> Self {
         self.0.size = Some(size);
         self
@@ -541,6 +543,10 @@ impl FloatingActionButton {
 macro_rules! delegate_button {
     ($name:ident) => {
         impl $name {
+            pub fn motion(mut self, motion: MotionScheme) -> Self {
+                self.0 = self.0.motion(motion);
+                self
+            }
             pub fn disabled(mut self, value: bool) -> Self {
                 self.0 = self.0.disabled(value);
                 self

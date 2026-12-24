@@ -53,8 +53,9 @@ impl Shape {
             |_, _, _| (),
             move |b, _, w, _| {
                 let mut path = PathBuilder::fill();
+                let side = b.size.width.min(b.size.height);
                 let map =
-                    |[x, y]: [f32; 2]| b.origin + maui::point(b.size.width * x, b.size.height * y);
+                    |[x, y]: [f32; 2]| b.center() + maui::point(side * (x - 0.5), side * (y - 0.5));
                 path.move_to(map(self.start()));
                 for [ctrl1, ctrl2, end] in self.segments() {
                     path.cubic_bezier_to(map(end), map(ctrl1), map(ctrl2));
@@ -117,6 +118,7 @@ pub struct LoadingIndicator {
     value: Option<f32>,
     contained: bool,
     sequence: Option<ShapeSequence>,
+    direct: bool,
 }
 impl LoadingIndicator {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
@@ -126,6 +128,7 @@ impl LoadingIndicator {
             value: None,
             contained: false,
             sequence: None,
+            direct: false,
         }
     }
     pub fn contained(mut self) -> Self {
@@ -135,6 +138,10 @@ impl LoadingIndicator {
     pub fn progress(mut self, value: f32) -> Self {
         self.value = value.is_finite().then(|| value.clamp(0., 1.));
         self
+    }
+    pub(crate) fn drag_progress(mut self, value: f32) -> Self {
+        self.direct = true;
+        self.progress(value)
     }
     pub fn sequence(mut self, sequence: ShapeSequence) -> Self {
         self.sequence = Some(sequence);
@@ -154,6 +161,21 @@ impl RenderOnce for LoadingIndicator {
             .sequence
             .unwrap_or_else(|| ShapeSequence::standard(self.value.is_some()));
         let animate = !t.motion.reduced && self.value.is_none();
+        let progress = self.value.map(|value| {
+            if self.direct {
+                value
+            } else {
+                t.motion
+                    .sample(
+                        (self.id.clone(), "loading-progress"),
+                        value,
+                        t.motion.slow_effects,
+                        w,
+                        cx,
+                    )
+                    .clamp(0., 1.)
+            }
+        });
         // Quarter-turns and the background rotation must both close at the seam.
         let steps = if animate { 4 * seq.0.len() } else { seq.1 };
         let duration = Duration::from_millis(650 * steps as u64);
@@ -208,9 +230,12 @@ impl RenderOnce for LoadingIndicator {
         };
         let el = div().size(px(38.));
         if animate {
-            host.child(el.with_animation("loading", Animation::new(duration).repeat(), draw))
+            host.child(
+                el.with_animation("loading", Animation::new(duration).repeat(), draw)
+                    .while_visible(),
+            )
         } else {
-            host.child(draw(el, self.value.unwrap_or(0.)))
+            host.child(draw(el, progress.unwrap_or(0.)))
         }
     }
 }

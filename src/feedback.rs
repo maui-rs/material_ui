@@ -1,4 +1,5 @@
 use super::*;
+pub use maui::ui::ScrollbarVisibility;
 use maui::{
     Animation, AnimationExt, Bounds, PathBuilder, ScrollHandle, UniformListScrollHandle, canvas,
     fill, point, size,
@@ -43,14 +44,25 @@ impl RenderOnce for ProgressIndicator {
         let t = Theme::current(w, cx);
         let c = t.colors;
         let rtl = w.system_preferences().right_to_left;
-        let value = self.value;
+        // Report the actual value immediately, independent of the painted track.
+        let value = self.value.map(|value| {
+            t.motion
+                .sample(
+                    (self.id.clone(), "progress"),
+                    value,
+                    t.motion.slow_effects,
+                    w,
+                    cx,
+                )
+                .clamp(0., 1.)
+        });
         let host = div()
             .id(self.id)
             .role(Role::ProgressIndicator)
             .aria_label(self.label)
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value(1.)
-            .when_some(value, |el, v| el.aria_numeric_value(v as f64))
+            .when_some(self.value, |el, v| el.aria_numeric_value(v as f64))
             .flex_none()
             .when(self.circular, |el| {
                 el.size(px(if self.wavy { 48. } else { 40. }))
@@ -175,11 +187,15 @@ impl RenderOnce for ProgressIndicator {
         };
         let inner = div().size_full().relative();
         if (value.is_none() || (wavy && value != Some(0.))) && !t.motion.is_disabled() {
-            host.child(inner.with_animation(
-                "activity",
-                Animation::new(Duration::from_millis(1300)).repeat(),
-                paint,
-            ))
+            host.child(
+                inner
+                    .with_animation(
+                        "activity",
+                        Animation::new(Duration::from_millis(1300)).repeat(),
+                        paint,
+                    )
+                    .while_visible(),
+            )
         } else {
             host.child(paint(inner, 0.))
         }
@@ -190,6 +206,7 @@ impl RenderOnce for ProgressIndicator {
 /// programmatic scrolling and to reveal individual rows.
 #[derive(maui::IntoElement)]
 pub struct ScrollView {
+    scrollbar: ScrollbarVisibility,
     id: ElementId,
     children: Vec<AnyElement>,
     handle: Option<ScrollHandle>,
@@ -201,7 +218,13 @@ impl ScrollView {
             id: id.into(),
             children: Vec::new(),
             handle: None,
+            scrollbar: ScrollbarVisibility::Auto,
         }
+    }
+    /// Set the scrollbar policy. The thumb hides after scrolling stops by default.
+    pub fn scrollbar(mut self, visibility: ScrollbarVisibility) -> Self {
+        self.scrollbar = visibility;
+        self
     }
     pub fn track(mut self, handle: &ScrollHandle) -> Self {
         self.handle = Some(handle.clone());
@@ -210,7 +233,7 @@ impl ScrollView {
 }
 impl RenderOnce for ScrollView {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let c = Theme::current(w, cx).colors;
+        let theme = Theme::current(w, cx);
         let handle = self.handle.unwrap_or_else(|| {
             w.use_keyed_state((self.id.clone(), "scroll"), cx, |_, _| ScrollHandle::new())
                 .read(cx)
@@ -228,17 +251,26 @@ impl RenderOnce for ScrollView {
                     .size_full()
                     .children(self.children),
             )
-            .child(scrollbar(&handle, c))
+            .child(scrollbar(&handle, theme, self.scrollbar))
     }
 }
 
-fn scrollbar(handle: &ScrollHandle, colors: ColorScheme) -> ui::Scrollbar {
+fn scrollbar(
+    handle: &ScrollHandle,
+    theme: Theme,
+    visibility: ScrollbarVisibility,
+) -> ui::Scrollbar {
+    let color = theme.colors.on_surface_variant;
     ui::Scrollbar::new("scrollbar", handle, move |bounds, w, _| {
         let rect = Bounds::new(
             bounds.origin + point(px(4.), px(0.)),
             size(px(5.), bounds.size.height),
         );
-        w.paint_quad(fill(rect, colors.on_surface_variant.opacity(0.48)).corner_radii(px(3.)));
+        w.paint_quad(fill(rect, color.opacity(0.48)).corner_radii(px(3.)));
+    })
+    .visibility(visibility)
+    .when(theme.motion.reduced, |bar| {
+        bar.fade_duration(Duration::ZERO)
     })
 }
 
@@ -247,6 +279,7 @@ fn scrollbar(handle: &ScrollHandle, colors: ColorScheme) -> ui::Scrollbar {
 /// heights use MAUI's `list` with a `ListState`.
 #[derive(maui::IntoElement)]
 pub struct ListView {
+    scrollbar: ScrollbarVisibility,
     id: ElementId,
     list: maui::UniformList,
     handle: Option<UniformListScrollHandle>,
@@ -265,9 +298,15 @@ impl ListView {
             id: id.into(),
             list,
             handle: None,
+            scrollbar: ScrollbarVisibility::Auto,
         }
     }
 
+    /// Set the scrollbar policy. The thumb hides after scrolling stops by default.
+    pub fn scrollbar(mut self, visibility: ScrollbarVisibility) -> Self {
+        self.scrollbar = visibility;
+        self
+    }
     /// Connect an application-owned handle for jumps to a specific row.
     pub fn track(mut self, handle: &UniformListScrollHandle) -> Self {
         self.handle = Some(handle.clone());
@@ -283,7 +322,11 @@ impl RenderOnce for ListView {
             .read(cx)
             .clone()
         });
-        let bar = scrollbar(&handle.0.borrow().base_handle, Theme::current(w, cx).colors);
+        let bar = scrollbar(
+            &handle.0.borrow().base_handle,
+            Theme::current(w, cx),
+            self.scrollbar,
+        );
         div()
             .id(self.id)
             .size_full()

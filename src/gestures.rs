@@ -1,10 +1,5 @@
 use super::*;
-use maui::{
-    AccessibleAction, Axis, DragDirection, HitboxBehavior, ScrollHandle, TouchDragEvent,
-    TouchPhase, canvas,
-};
-use std::cell::Cell;
-
+use maui::{AccessibleAction, DragDirection, ScrollHandle, TouchPhase};
 type Item = Box<dyn FnMut(usize, &mut Window, &mut App) -> AnyElement>;
 
 /// Determines which items share the visible area.
@@ -26,11 +21,24 @@ pub struct Carousel {
     index: usize,
     item: Item,
     layout: CarouselLayout,
+    weights: Option<Vec<u32>>,
     change: Change<usize>,
 }
 impl Carousel {
     pub fn layout(mut self, layout: CarouselLayout) -> Self {
         self.layout = layout;
+        self.weights = None;
+        self
+    }
+    /// Set proportional item widths, e.g. `[6, 3, 1]`. The active item
+    /// uses the first weight. Calling `layout` restores a preset.
+    pub fn weights(mut self, weights: impl AsRef<[u32]>) -> Self {
+        let weights = weights.as_ref();
+        assert!(
+            !weights.is_empty() && !weights.contains(&0),
+            "expected positive carousel weights"
+        );
+        self.weights = Some(weights.to_vec());
         self
     }
     pub fn new<R: IntoElement>(
@@ -49,6 +57,7 @@ impl Carousel {
             item: Box::new(move |i, w, cx| item(i, w, cx).into_any_element()),
             change: Rc::new(change),
             layout: CarouselLayout::default(),
+            weights: None,
         }
     }
 }
@@ -65,6 +74,7 @@ impl RenderOnce for Carousel {
         if count == 0 {
             return root;
         }
+        let change = self.change.clone();
         let step = Rc::new(move |next: bool, w: &mut Window, cx: &mut App| {
             if next && i + 1 < count {
                 (self.change)(i + 1, w, cx)
@@ -99,8 +109,6 @@ impl RenderOnce for Carousel {
         });
         let [prev, next] = buttons;
         let keys = step.clone();
-        let offset = w.use_keyed_state((self.id.clone(), "swipe"), cx, |_, _| 0f32);
-        let x = *offset.read(cx);
         let t = Theme::current(w, cx);
         let widths: &[f32] = match self.layout {
             CarouselLayout::FullScreen => &[1.],
@@ -108,75 +116,32 @@ impl RenderOnce for Carousel {
             CarouselLayout::MultiBrowse => &[0.55, 0.30, 0.15],
             CarouselLayout::Uncontained => &[0.45, 0.45, 0.45],
         };
-        let len = widths.len().min(count);
-        let first = i.min(count - len);
-        let trailing = self.layout == CarouselLayout::Uncontained && len == 3 && i == count - 1;
-        let mut pages = row()
-            .size_full()
-            .relative()
-            .left(px(x))
-            .when(trailing, |el| el.ml(relative(-0.35)));
-        for slot in 0..len {
-            let j = first + slot;
-            let order = if j >= i { j - i } else { len - (i - j) };
-            let ratio = if len == 1 {
-                1.
-            } else if len < widths.len() {
-                widths[order] / widths[..len].iter().sum::<f32>()
-            } else {
-                widths[order]
-            };
-            let ratio = t
-                .motion
-                .sample(
-                    (self.id.clone(), ["first", "second", "third"][slot]),
-                    ratio,
-                    t.motion.spatial,
-                    w,
-                    cx,
-                )
-                .clamp(0., 1.);
-            let page = div()
-                .h_full()
-                .w(relative(ratio))
-                .flex_none()
-                .when(len > 1, |el| el.px(px(4.)))
-                .child(
+        let multi = self
+            .weights
+            .as_ref()
+            .map_or(widths.len(), Vec::len)
+            .min(count)
+            > 1;
+        let pages = ui::PageView::new(
+            self.id,
+            count,
+            i,
+            move |j, w, cx| {
+                div().size_full().when(multi, |el| el.px(px(4.))).child(
                     div()
                         .size_full()
                         .overflow_hidden()
-                        .when(len > 1, |el| el.rounded(px(t.corners.extra_large)))
-                        .child(PageTransition::new(
-                            ("page", slot),
-                            j,
-                            (self.item)(j, w, cx),
-                        )),
-                );
-            pages = pages.child(page);
-        }
-        let swipe = drag_listener(
-            self.id,
-            w,
-            cx,
-            move |w| {
-                w.claim_touch_drag_on_axis(Axis::Horizontal);
-                true
+                        .when(multi, |el| el.rounded(px(t.corners.extra_large)))
+                        .child((self.item)(j, w, cx)),
+                )
             },
-            move |e, w, cx| {
-                let dx = f32::from(e.position.x - e.start_position.x);
-                offset.update(cx, |x, cx| {
-                    *x = if e.phase == TouchPhase::Moved {
-                        dx.clamp(-80., 80.) * 0.45
-                    } else {
-                        0.
-                    };
-                    cx.notify();
-                });
-                if e.phase == TouchPhase::Ended && dx.abs() >= 40. {
-                    step((dx < 0.) != rtl, w, cx)
-                }
-            },
+            move |i, w, cx| change(i, w, cx),
         );
+        let pages = match self.weights {
+            Some(weights) => pages.weights(weights),
+            None => pages.widths(widths),
+        }
+        .motion((!t.motion.is_disabled()).then_some(t.motion.spatial));
         root.on_key_down(move |e, w, cx| {
             if !e.keystroke.modifiers.modified()
                 && !w.default_prevented()
@@ -194,7 +159,6 @@ impl RenderOnce for Carousel {
                 .flex_1()
                 .min_h_0()
                 .overflow_hidden()
-                .child(swipe)
                 .child(pages),
         )
         .child(
@@ -206,50 +170,6 @@ impl RenderOnce for Carousel {
                 .child(next),
         )
     }
-}
-
-// Only start from the hit-tested region. A child slider or a nested scroll
-// control gets first refusal. After capture, continue outside the original bounds.
-fn drag_listener(
-    id: impl Into<ElementId>,
-    w: &mut Window,
-    cx: &mut App,
-    start: impl Fn(&mut Window) -> bool + 'static,
-    drag: impl Fn(&TouchDragEvent, &mut Window, &mut App) + 'static,
-) -> impl IntoElement {
-    let armed = w
-        .use_keyed_state((id.into(), "drag"), cx, |_, _| Rc::new(Cell::new(false)))
-        .read(cx)
-        .clone();
-    canvas(
-        |bounds, w, _| w.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |bounds, hit, w, _| {
-            w.on_mouse_event(move |e: &TouchDragEvent, phase, w, cx| {
-                if !phase.bubble() {
-                    // A drag offered on the previous touch can become a scroll.
-                    // Reset even if another control consumes the new start.
-                    if e.phase == TouchPhase::Started {
-                        armed.set(false);
-                    }
-                    return;
-                }
-                if e.phase == TouchPhase::Started {
-                    armed.set(bounds.contains(&e.start_position) && hit.is_hovered(w) && start(w));
-                    if armed.get() {
-                        cx.stop_propagation()
-                    }
-                } else if armed.get() {
-                    if e.phase != TouchPhase::Moved {
-                        armed.set(false)
-                    }
-                    drag(e, w, cx);
-                    cx.stop_propagation()
-                }
-            })
-        },
-    )
-    .absolute()
-    .size_full()
 }
 
 /// Wrap a vertical viewport and pass the same scroll handle to both. A normal
@@ -289,8 +209,17 @@ impl RenderOnce for PullToRefresh {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let strings = *MaterialStrings::current(w, cx);
         let state = w.use_keyed_state((self.id.clone(), "pull"), cx, |_, _| 0f32);
-        let p = *state.read(cx);
+        let drag = *state.read(cx);
         let busy = self.refreshing;
+        let motion = Theme::current(w, cx).motion;
+        let p = ui::spring_value(
+            (self.id.clone(), "refresh-offset"),
+            if busy { 1. } else { drag },
+            motion.spring(motion.spatial).filter(|_| drag == 0.),
+            w,
+            cx,
+        )
+        .clamp(0., 1.);
         let mut root = div()
             .id(self.id.clone())
             .size_full()
@@ -298,7 +227,7 @@ impl RenderOnce for PullToRefresh {
             .role(Role::Group)
             .aria_label(if busy {
                 strings.refreshing
-            } else if p >= 1. {
+            } else if drag >= 1. {
                 strings.release_to_refresh
             } else {
                 strings.refresh
@@ -321,18 +250,15 @@ impl RenderOnce for PullToRefresh {
                         keyboard(w, cx)
                     }
                 })
-                .child(drag_listener(
+                .child(ui::drag_region(
                     self.id,
                     w,
                     cx,
-                    move |w| {
-                        if self.handle.offset().y < px(0.) {
-                            return false;
-                        }
-                        w.claim_touch_drag_in_direction(DragDirection::Down);
-                        true
+                    move |_, _| {
+                        (self.handle.offset().y >= px(0.))
+                            .then_some(maui::DragConstraint::Direction(DragDirection::Down))
                     },
-                    move |e, w, cx| {
+                    move |e, _, w, cx| {
                         let ratio = (f32::from(e.position.y - e.start_position.y) / threshold)
                             .clamp(0., 1.);
                         state.update(cx, |s, cx| {
@@ -354,13 +280,14 @@ impl RenderOnce for PullToRefresh {
                 center()
                     .absolute()
                     .w_full()
-                    .top(px(if busy { 12. } else { p * 52. - 40. }))
+                    .top(px(p * 52. - 40.))
+                    .opacity((p * 2.).min(1.))
                     .child(if busy {
                         LoadingIndicator::new("refresh", strings.refreshing).contained()
                     } else {
                         LoadingIndicator::new("refresh", strings.refresh)
                             .contained()
-                            .progress(p)
+                            .drag_progress(p)
                     }),
             )
         })

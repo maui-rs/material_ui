@@ -353,7 +353,8 @@ fn pickers_observe_bounds_leap_day_and_noon(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.simulate_keystrokes("tab right right");
     cx.update(|_, cx| assert_eq!(root.read(cx).date.day(), 29));
-    cx.simulate_keystrokes("tab tab right tab right");
+    // The date editor comes before the hour and minute fields.
+    cx.simulate_keystrokes("tab tab tab right tab right");
     cx.update(|_, cx| assert_eq!(root.read(cx).time, Time::new(12, 16, 0, 0).unwrap()));
 }
 
@@ -557,6 +558,10 @@ fn keyboard_space_is_reserved_once_and_modal_content_stays_visible(cx: &mut Test
         },
         ..Default::default()
     });
+    // Check final layout once the sheet has slid above the keyboard.
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.update(|w, cx| w.simulate_next_frame(cx));
     for auto in [true, false] {
         cx.update(|w, _| w.set_keyboard_avoidance(auto));
         cx.run_until_parked();

@@ -1,5 +1,4 @@
 use super::*;
-use maui::AnimationExt;
 
 /// Floating action strip. Leading and trailing groups collapse independently
 /// of the main actions, which remain reachable by keyboard.
@@ -60,7 +59,37 @@ impl RenderOnce for FloatingToolbar {
         let theme = Theme::current(w, cx);
         let c = theme.colors;
         let axis = || row().when(self.vertical, |el| el.flex_col());
-        let reveal = |el: Div, p: f32| el.opacity(p.clamp(0., 1.));
+        let progress = theme
+            .motion
+            .sample(
+                (self.id.clone(), "toolbar"),
+                u8::from(self.expanded) as f32,
+                theme.motion.spatial,
+                w,
+                cx,
+            )
+            .clamp(0., 1.);
+        let show = self.expanded || progress > 0.;
+        let direction = if self.vertical {
+            maui::Axis::Vertical
+        } else {
+            maui::Axis::Horizontal
+        };
+        let id = self.id.clone();
+        let mut reveal = |part: &'static str, children| {
+            ui::reveal(
+                (id.clone(), part),
+                direction,
+                progress,
+                SurfaceFrame {
+                    progress,
+                    exiting: !self.expanded,
+                }
+                .content(axis().gap(px(4.)).children(children).opacity(progress)),
+                w,
+                cx,
+            )
+        };
         let list = axis()
             .id(self.id)
             .role(Role::Toolbar)
@@ -74,20 +103,12 @@ impl RenderOnce for FloatingToolbar {
             .p(px(8.))
             .rounded_full()
             .when(theme.elevation, |el| el.shadow_md())
-            .when(self.expanded && !self.before.is_empty(), |el| {
-                el.child(axis().gap(px(4.)).children(self.before).with_spring(
-                    "leading",
-                    theme.motion.enter(),
-                    reveal,
-                ))
+            .when(show && !self.before.is_empty(), |el| {
+                el.child(reveal("leading", self.before))
             })
             .children(self.children)
-            .when(self.expanded && !self.after.is_empty(), |el| {
-                el.child(axis().gap(px(4.)).children(self.after).with_spring(
-                    "trailing",
-                    theme.motion.enter(),
-                    reveal,
-                ))
+            .when(show && !self.after.is_empty(), |el| {
+                el.child(reveal("trailing", self.after))
             });
         axis().gap(px(8.)).child(list).children(self.fab)
     }
@@ -141,6 +162,7 @@ impl RenderOnce for FabMenu {
                 let label = label.clone();
                 w.present_surface(cx, move |response: ui::Response<()>, w, cx| {
                     let t = Theme::current(w, cx);
+                    let frame = t.motion.transient(&response, w, cx);
                     let close = response.clone();
                     let dismiss = response.clone();
                     let mut menu = column()
@@ -152,6 +174,7 @@ impl RenderOnce for FabMenu {
                         .id("fab-actions")
                         .overflow_y_scroll();
                     for (i, item) in items.iter().enumerate() {
+                        let delay = (items.len() - i - 1) as f32 * 0.35 / items.len() as f32;
                         let items = items.clone();
                         let done = response.clone();
                         let button = Button::new(("item", i), item.label.clone())
@@ -163,11 +186,14 @@ impl RenderOnce for FabMenu {
                                     (items[i].click)(e, w, cx)
                                 }
                             });
-                        menu = menu.child(div().child(button).with_spring(
-                            ("appear", i),
-                            t.motion.enter(),
-                            |el, p| el.opacity(p),
-                        ));
+                        let p = ((frame.progress - delay) / (1. - delay)).clamp(0., 1.);
+                        menu = menu.child(
+                            div()
+                                .relative()
+                                .top(px(t.motion.surface.travel(0.25) * 48. * (1. - p)))
+                                .opacity(p)
+                                .child(button),
+                        );
                     }
                     let menu = menu.child(
                         FloatingActionButton::new(
@@ -180,12 +206,13 @@ impl RenderOnce for FabMenu {
                             close.dismiss(w);
                         }),
                     );
-                    ui::Modal::new("fab-menu", label.clone(), menu, move |w, _| {
+                    let modal = ui::Modal::new("fab-menu", label.clone(), menu, move |w, _| {
                         dismiss.dismiss(w);
                     })
                     .role(Role::Menu)
                     .placement(ui::ModalPlacement::BottomEnd)
-                    .scrim(t.colors.scrim)
+                    .scrim(t.colors.scrim.opacity(frame.progress));
+                    frame.floating(modal, t.motion, 0.04)
                 })
                 .detach()
             })

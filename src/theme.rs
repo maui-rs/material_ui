@@ -374,6 +374,15 @@ pub struct Theme {
     pub pressed_opacity: f32,
     pub motion: MotionScheme,
     pub buttons: ButtonTheme,
+    pub input: InputDecorationTheme,
+    pub cards: CardTheme,
+    pub chips: ChipTheme,
+    pub dialogs: DialogTheme,
+    pub navigation_bar: NavigationBarTheme,
+    pub navigation_rail: NavigationRailTheme,
+    pub sliders: SliderTheme,
+    pub list_tiles: ListTileTheme,
+
     pub elevation: bool,
 }
 
@@ -424,6 +433,15 @@ impl Theme {
             pressed_opacity: 0.10,
             motion: MotionScheme::expressive(),
             buttons: ButtonTheme::default(),
+            input: Default::default(),
+            cards: Default::default(),
+            chips: Default::default(),
+            dialogs: Default::default(),
+            navigation_bar: Default::default(),
+            navigation_rail: Default::default(),
+            sliders: Default::default(),
+            list_tiles: Default::default(),
+
             elevation: true,
         }
     }
@@ -459,6 +477,31 @@ impl Theme {
             WindowAppearance::Dark | WindowAppearance::VibrantDark => themes.dark,
             _ => themes.light,
         };
+        if let Some(style) = w.inherited::<InputDecorationTheme>() {
+            t.input = *style;
+        }
+        if let Some(style) = w.inherited::<CardTheme>() {
+            t.cards = *style;
+        }
+        if let Some(style) = w.inherited::<ChipTheme>() {
+            t.chips = *style;
+        }
+        if let Some(style) = w.inherited::<DialogTheme>() {
+            t.dialogs = *style;
+        }
+        if let Some(style) = w.inherited::<NavigationBarTheme>() {
+            t.navigation_bar = *style;
+        }
+        if let Some(style) = w.inherited::<NavigationRailTheme>() {
+            t.navigation_rail = *style;
+        }
+        if let Some(style) = w.inherited::<SliderTheme>() {
+            t.sliders = *style;
+        }
+        if let Some(style) = w.inherited::<ListTileTheme>() {
+            t.list_tiles = *style;
+        }
+        t.motion = t.motion.resolve(w.inherited::<MotionScheme>().copied());
         let p = w.system_preferences();
         if p.high_contrast {
             t.colors.outline = t.colors.on_surface;
@@ -471,6 +514,92 @@ impl Theme {
         t.typography.scale(p.text_scale);
         t.emphasized.scale(p.text_scale);
         t
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct InputDecorationTheme {
+    pub fill: Option<Hsla>,
+    pub focus: Option<Hsla>,
+    pub radius: Option<f32>,
+}
+impl InputDecorationTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CardTheme {
+    pub background: Option<Hsla>,
+    pub foreground: Option<Hsla>,
+    pub radius: Option<f32>,
+}
+impl CardTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ChipTheme {
+    pub background: Option<Hsla>,
+    pub selected: Option<Hsla>,
+    pub radius: Option<f32>,
+}
+impl ChipTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DialogTheme {
+    pub background: Option<Hsla>,
+    pub radius: Option<f32>,
+    pub max_width: Option<f32>,
+}
+impl DialogTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavigationBarTheme {
+    pub background: Option<Hsla>,
+    pub indicator: Option<Hsla>,
+}
+impl NavigationBarTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NavigationRailTheme {
+    pub background: Option<Hsla>,
+    pub indicator: Option<Hsla>,
+}
+impl NavigationRailTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SliderTheme {
+    pub active: Option<Hsla>,
+    pub inactive: Option<Hsla>,
+}
+impl SliderTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ListTileTheme {
+    pub selected: Option<Hsla>,
+    pub foreground: Option<Hsla>,
+    pub min_height: Option<f32>,
+}
+impl ListTileTheme {
+    pub fn scope(self, child: impl IntoElement) -> ui::Scope {
+        ui::scope(self, child)
     }
 }
 

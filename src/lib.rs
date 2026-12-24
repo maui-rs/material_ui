@@ -5,12 +5,15 @@
 //! is optional. The default follows each window's system appearance.
 mod buttons;
 mod chips;
+mod collections;
 mod feedback;
 mod form;
 mod gestures;
 mod icons;
+mod ink;
 mod inputs;
 mod localization;
+mod menus;
 mod motion;
 mod overlays;
 mod pickers;
@@ -18,19 +21,23 @@ mod scroll_field;
 mod selection;
 mod shapes;
 mod surfaces;
+mod table;
 mod theme;
 mod toolbar;
 
 pub use buttons::*;
 pub use chips::*;
+pub use collections::*;
 pub use feedback::*;
 pub use form::*;
 pub use gestures::*;
 pub use icons::*;
+pub use ink::*;
 pub use inputs::*;
 pub use localization::*;
-pub use maui::ui::{Selection, Suggestions, ValueRange};
+pub use maui::ui::{Selection, Suggestions, TextController, ValueRange};
 pub use md_icons as symbols;
+pub use menus::*;
 pub use motion::*;
 pub use overlays::*;
 pub use pickers::*;
@@ -38,6 +45,7 @@ pub use scroll_field::*;
 pub use selection::*;
 pub use shapes::*;
 pub use surfaces::*;
+pub use table::*;
 pub use theme::*;
 pub use toolbar::*;
 
@@ -68,16 +76,7 @@ fn target(
     disabled: bool,
     t: Theme,
 ) -> Stateful<Div> {
-    el.bg(background)
-        .text_color(ink)
-        .border_2()
-        .border_color(maui::transparent_black())
-        .when(disabled, |el| el.opacity(0.38))
-        .when(!disabled, |el| {
-            el.hover(move |s| s.bg(background.blend(ink.opacity(t.hover_opacity))))
-                .active(move |s| s.bg(background.blend(ink.opacity(t.pressed_opacity))))
-                .focus_visible(move |s| s.border_color(t.colors.focus_on(background)))
-        })
+    StateLayer::new(ink, background).apply(el, disabled, t)
 }
 
 macro_rules! parent {

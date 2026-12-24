@@ -61,3 +61,21 @@ impl RenderOnce for Icon {
         )
     }
 }
+
+/// Reserve a single slot while two glyphs cross-fade.
+pub(crate) fn icon_pair(from: AnyElement, to: AnyElement, diameter: f32, active: f32) -> Div {
+    let layer = |glyph, alpha| {
+        center()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .opacity(alpha)
+            .child(glyph)
+    };
+    center()
+        .relative()
+        .size(px(diameter))
+        .when(active < 1., |el| el.child(layer(from, 1. - active)))
+        .when(active > 0., |el| el.child(layer(to, active)))
+}

@@ -23,6 +23,7 @@ pub enum FieldPosition {
 #[derive(maui::IntoElement)]
 pub struct TextField {
     field: ui::TextField,
+    limit: Option<usize>,
     id: ElementId,
     label: SharedString,
     hint: Option<SharedString>,
@@ -44,6 +45,7 @@ impl TextField {
     ) -> Self {
         let id = id.into();
         Self {
+            limit: None,
             field: ui::TextField::new((id.clone(), "editor"), value.into(), edit),
             id,
             label: SharedString::default(),
@@ -87,6 +89,23 @@ impl TextField {
         self.field = self.field.configuration(config);
         self
     }
+    pub fn controller(mut self, controller: &ui::TextController) -> Self {
+        self.field = self.field.controller(controller);
+        self
+    }
+    pub fn formatter(mut self, format: impl Fn(&str) -> String + 'static) -> Self {
+        self.field = self.field.formatter(format);
+        self
+    }
+    pub fn max_length(mut self, n: usize) -> Self {
+        self.limit = Some(n);
+        self.field = self.field.max_length(n);
+        self
+    }
+    pub fn autofill(mut self, hint: &'static str) -> Self {
+        self.field = self.field.autofill(hint);
+        self
+    }
     pub fn lines(mut self, n: usize) -> Self {
         self.lines = n.max(1);
         self.field = self.field.multiline(self.lines > 1);
@@ -126,23 +145,34 @@ fn field_focus(id: &ElementId, w: &mut Window, cx: &mut App) -> FocusHandle {
     .clone()
 }
 impl RenderOnce for TextField {
-    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = Theme::current(w, cx);
         let c = t.colors;
         let focus = self.focus.unwrap_or_else(|| field_focus(&self.id, w, cx));
         let focused = focus.is_focused(w);
-        let stroke = if self.invalid {
-            c.error
-        } else if focused {
-            c.primary
-        } else {
-            c.outline
-        };
+        let focus_amount = t.motion.state((self.id.clone(), "focused"), focused, w, cx);
+        let error_amount = t
+            .motion
+            .state((self.id.clone(), "error"), self.invalid, w, cx);
+        let accent = t.input.focus.unwrap_or(c.primary);
+        let stroke = mix_color(
+            mix_color(c.outline, accent, focus_amount),
+            c.error,
+            error_amount,
+        );
+        let label_color = mix_color(
+            mix_color(c.on_surface_variant, accent, focus_amount),
+            c.error,
+            error_amount,
+        );
         let config = ui::TextFieldStyle {
             accent: c.primary,
             selection: c.primary.opacity(0.27),
             placeholder: c.on_surface_variant,
         };
+        let count = self
+            .limit
+            .map(|n| format!("{} / {n}", self.field.character_count()));
         let mut editor = self
             .field
             .style(config)
@@ -169,6 +199,12 @@ impl RenderOnce for TextField {
             });
         if !self.label.is_empty() {
             editor = editor.label(self.label.clone());
+        }
+        if let Some(count) = count {
+            self.hint = Some(match self.hint.take() {
+                Some(s) => format!("{s}   {count}").into(),
+                None => count.into(),
+            });
         }
         if let Some(hint) = self.hint.clone() {
             editor = editor.description(hint);
@@ -198,28 +234,25 @@ impl RenderOnce for TextField {
         let top = if matches!(self.position, FieldPosition::Middle | FieldPosition::Last) {
             t.corners.extra_small
         } else {
-            t.corners.large
+            t.input.radius.unwrap_or(t.corners.large)
         };
         let bottom = if matches!(self.position, FieldPosition::First | FieldPosition::Middle) {
             t.corners.extra_small
         } else {
-            t.corners.large
+            t.input.radius.unwrap_or(t.corners.large)
         };
         let frame = frame.rounded_t(px(top)).rounded_b(px(bottom));
         let frame = match self.style {
-            FieldStyle::Outlined => frame
-                .border_1()
-                .when(focused, |el| el.border_2())
-                .border_color(stroke),
+            FieldStyle::Outlined => frame.border(px(1. + focus_amount)).border_color(stroke),
             FieldStyle::Filled => frame
-                .bg(c.surface_container_high)
-                .when(focused || self.invalid, |el| {
-                    el.border_2().border_color(stroke)
-                }),
+                .bg(t.input.fill.unwrap_or(c.surface_container_high))
+                .border(px(2. * focus_amount.max(error_amount)))
+                .border_color(stroke),
             FieldStyle::Search => frame
-                .bg(c.surface_container_high)
+                .bg(t.input.fill.unwrap_or(c.surface_container_high))
                 .rounded(px(t.corners.extra_large))
-                .when(focused, |el| el.border_2().border_color(stroke)),
+                .border(px(2. * focus_amount))
+                .border_color(stroke),
         };
         column()
             .id(self.id)
@@ -239,11 +272,7 @@ impl RenderOnce for TextField {
                                     el.child(
                                         div()
                                             .type_style(t.typography.body_small)
-                                            .text_color(if focused || self.invalid {
-                                                stroke
-                                            } else {
-                                                c.on_surface_variant
-                                            })
+                                            .text_color(label_color)
                                             .child(self.label),
                                     )
                                 },
@@ -257,11 +286,7 @@ impl RenderOnce for TextField {
                     div()
                         .px(px(14.))
                         .type_style(t.typography.body_small)
-                        .text_color(if self.invalid {
-                            c.error
-                        } else {
-                            c.on_surface_variant
-                        })
+                        .text_color(mix_color(c.on_surface_variant, c.error, error_amount))
                         .child(s),
                 )
             })
@@ -340,14 +365,21 @@ fn popup_state(
 fn navigate(
     state: &maui::Entity<ui::ListBoxState>,
     e: &maui::KeyDownEvent,
-    n: usize,
+    options: &ui::SuggestionMatches,
+    rows: &Rows,
     editable: bool,
     w: &mut Window,
     cx: &mut App,
 ) {
     if !e.keystroke.modifiers.modified() && !w.default_prevented() {
         state.update(cx, |s, cx| {
-            if s.navigate(&e.keystroke.key, n, VISIBLE_OPTIONS, editable) {
+            if s.navigate(&e.keystroke.key, options.len(), VISIBLE_OPTIONS, editable) {
+                if let Some(index) = s.highlighted() {
+                    let back = matches!(e.keystroke.key.as_str(), "up" | "pageup" | "end");
+                    if let Some(next) = rows.enabled(options, index, back) {
+                        s.show(next)
+                    }
+                }
                 w.prevent_default();
                 cx.stop_propagation();
                 cx.notify()
@@ -355,6 +387,10 @@ fn navigate(
         });
     }
 }
+
+mod entries;
+use entries::Rows;
+pub use entries::*;
 
 type TextChange = Rc<dyn Fn(String, &mut App)>;
 
@@ -366,9 +402,12 @@ pub struct Autocomplete {
     value: String,
     label: SharedString,
     options: Suggestions,
+    rows: Rows,
     change: TextChange,
     limit: usize,
     filter: bool,
+    search: bool,
+    select: Option<Change<usize>>,
     disabled: bool,
     focus: Option<FocusHandle>,
 }
@@ -384,9 +423,12 @@ impl Autocomplete {
             value: value.into(),
             label: SharedString::default(),
             options: options.into(),
+            rows: Rows::default(),
             change: Rc::new(change),
             limit: usize::MAX,
             filter: true,
+            search: false,
+            select: None,
             disabled: false,
             focus: None,
         }
@@ -427,6 +469,11 @@ impl RenderOnce for Autocomplete {
         };
         let edit_state = state.clone();
         let change = self.change.clone();
+        let can_clear = self.search && !self.value.is_empty() && !self.disabled;
+        let clear = self.change.clone();
+        let tracker = state.clone();
+        let field_focus = focus.clone();
+        let strings = *MaterialStrings::current(w, cx);
         let input = TextField::new("entry", self.value, move |value, cx| {
             edit_state.update(cx, |s, cx| {
                 s.show(0);
@@ -436,7 +483,65 @@ impl RenderOnce for Autocomplete {
         })
         .disabled(self.disabled)
         .label(self.label.clone())
+        .when(can_clear, |f| {
+            f.trailing(
+                IconButton::new("clear", strings.clear, Icon::Close).on_click(move |_, w, cx| {
+                    clear(String::new(), cx);
+                    field_focus.focus(w, cx);
+                    tracker.update(cx, |s, cx| {
+                        s.show(0);
+                        cx.notify()
+                    });
+                }),
+            )
+        })
+        .when(self.search, |f| {
+            f.style(FieldStyle::Search).leading(Icon::Search)
+        })
         .track_focus(&focus);
+        let commit = {
+            let state = state.clone();
+            Rc::new(
+                move |i: usize, text: String, w: &mut Window, cx: &mut App| {
+                    state.update(cx, |s, cx| {
+                        s.close();
+                        cx.notify();
+                    });
+                    (self.change)(text, cx);
+                    if let Some(select) = &self.select {
+                        select(i, w, cx)
+                    }
+                },
+            )
+        };
+        let pick = commit.clone();
+        let t = Theme::current(w, cx);
+        let options = matches.filter(|m| !m.is_empty()).map(|options| {
+            let n = options.len();
+            let index = self
+                .rows
+                .enabled(
+                    &options,
+                    state.read(cx).highlighted().unwrap_or(0).min(n - 1),
+                    false,
+                )
+                .unwrap_or(n);
+            (self.rows.clone(), options, index)
+        });
+        let popup = t
+            .motion
+            .popup((self.id.clone(), "options"), options.clone(), w, cx)
+            .map(|(frame, data)| {
+                option_popup(
+                    self.label.clone(),
+                    data,
+                    &state,
+                    cx,
+                    t,
+                    frame,
+                    move |i, text, w, cx| commit(i, text.to_string(), w, cx),
+                )
+            });
         let mut root = column()
             .id(self.id)
             .w_full()
@@ -444,8 +549,9 @@ impl RenderOnce for Autocomplete {
             .role(Role::ComboBox)
             .aria_label(self.label.clone())
             .aria_disabled(self.disabled)
-            .aria_expanded(matches.as_ref().is_some_and(|s| !s.is_empty()));
-        let Some(options) = matches.filter(|m| !m.is_empty()) else {
+            .aria_expanded(options.is_some())
+            .children(popup);
+        let Some((_, options, index)) = options else {
             if focused && state.read(cx).highlighted().is_some() {
                 root = root.on_key_down(move |e, w, cx| {
                     if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
@@ -481,32 +587,13 @@ impl RenderOnce for Autocomplete {
             }
             return root.child(input);
         };
-        let n = options.len();
-        let index = state.read(cx).highlighted().unwrap_or(0).min(n - 1);
-        let selected = options.get(index).unwrap().clone();
-        let commit = {
-            let state = state.clone();
-            Rc::new(move |text: String, cx: &mut App| {
-                state.update(cx, |s, cx| {
-                    s.close();
-                    cx.notify();
-                });
-                (self.change)(text, cx);
-            })
-        };
-        let pick = commit.clone();
-        let popup = option_popup(
-            self.label,
-            options,
-            index,
-            &state,
-            cx,
-            Theme::current(w, cx),
-            move |_, text, _, cx| commit(text.to_string(), cx),
-        );
-        root.child(input.on_submit(move |_, _, cx| pick(selected.to_string(), cx)))
-            .on_key_down(move |event, w, cx| navigate(&state, event, n, true, w, cx))
-            .child(popup)
+        let selected = options.source_index(index).zip(options.get(index).cloned());
+        root.child(input.on_submit(move |_, w, cx| {
+            if let Some((i, text)) = &selected {
+                pick(*i, text.to_string(), w, cx)
+            }
+        }))
+        .on_key_down(move |event, w, cx| navigate(&state, event, &options, &self.rows, true, w, cx))
     }
 }
 
@@ -517,7 +604,9 @@ pub struct DropdownMenu {
     id: ElementId,
     label: SharedString,
     options: Suggestions,
+    rows: Rows,
     selected: Option<usize>,
+    searchable: bool,
     change: Change<usize>,
     disabled: bool,
     focus: Option<FocusHandle>,
@@ -534,7 +623,9 @@ impl DropdownMenu {
             id: id.into(),
             label: label.into(),
             options: options.into(),
+            rows: Rows::default(),
             selected,
+            searchable: false,
             change: Rc::new(change),
             disabled: false,
             focus: None,
@@ -551,13 +642,19 @@ impl DropdownMenu {
 }
 impl RenderOnce for DropdownMenu {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let focus = self.focus.unwrap_or_else(|| field_focus(&self.id, w, cx));
+        let focus = self
+            .focus
+            .clone()
+            .unwrap_or_else(|| field_focus(&self.id, w, cx));
+        if self.searchable {
+            return self.render_search(focus, w, cx).into_any_element();
+        }
         let state = popup_state(&self.id, &focus, false, w, cx);
         let t = Theme::current(w, cx);
         let c = t.colors;
         let options = self.options.matching("", usize::MAX);
         let n = options.len();
-        let disabled = self.disabled || n == 0;
+        let disabled = self.disabled || n == 0 || self.rows.enabled(&options, 0, false).is_none();
         let selected = self.selected.filter(|&i| i < n);
         let label = selected
             .and_then(|i| options.get(i))
@@ -570,6 +667,7 @@ impl RenderOnce for DropdownMenu {
             .filter(|&i| i < n)
             .or(selected)
             .unwrap_or(0);
+        let index = self.rows.enabled(&options, index, false).unwrap_or(index);
         let choose = {
             let state = state.clone();
             move |i: usize, w: &mut Window, cx: &mut App| {
@@ -595,12 +693,19 @@ impl RenderOnce for DropdownMenu {
                     if expanded {
                         s.close()
                     } else {
-                        s.show(selected.unwrap_or(0))
+                        s.show(index)
                     }
                     cx.notify()
                 });
             }
         };
+        let popup = t.motion.popup(
+            (self.id.clone(), "options"),
+            expanded.then(|| (self.rows.clone(), options.clone(), index)),
+            w,
+            cx,
+        );
+        let active = popup.as_ref().map_or(0., |(frame, _)| frame.progress);
         let mut root = ui::pressable(
             self.id,
             Role::ComboBox,
@@ -618,7 +723,7 @@ impl RenderOnce for DropdownMenu {
         .py(px(6.))
         .rounded(px(t.corners.small))
         .border_1()
-        .border_color(c.outline)
+        .border_color(mix_color(c.outline, c.primary, active))
         .text_color(c.on_surface)
         .aria_expanded(expanded)
         .aria_value(label.clone())
@@ -630,11 +735,7 @@ impl RenderOnce for DropdownMenu {
                 .child(
                     div()
                         .truncate()
-                        .text_color(if expanded {
-                            c.primary
-                        } else {
-                            c.on_surface_variant
-                        })
+                        .text_color(mix_color(c.on_surface_variant, c.primary, active))
                         .text_size(px(if selected.is_some() {
                             t.typography.label_large.size
                         } else {
@@ -651,27 +752,32 @@ impl RenderOnce for DropdownMenu {
                     )
                 }),
         )
-        .child(if expanded { Icon::Up } else { Icon::Down });
-        if disabled {
-            return root;
-        }
-        if expanded {
+        .child(icon_pair(
+            Icon::Down.into_any_element(),
+            Icon::Up.into_any_element(),
+            24.,
+            active,
+        ));
+        if let Some((frame, data)) = popup {
             root = root.child(option_popup(
                 self.label,
-                options,
-                index,
+                data,
                 &state,
                 cx,
                 t,
+                frame,
                 move |i, _, w, cx| choose(i, w, cx),
             ));
+        }
+        if disabled {
+            return root.into_any_element();
         }
         root.track_focus(&focus)
             .focus(|s| s.border_2().border_color(c.primary))
             .hover(|s| s.bg(c.on_surface.opacity(t.hover_opacity)))
             .on_key_down(move |e, w, cx| {
                 if expanded {
-                    navigate(&state, e, n, false, w, cx);
+                    navigate(&state, e, &options, &self.rows, false, w, cx);
                 } else if !e.keystroke.modifiers.modified()
                     && !w.default_prevented()
                     && matches!(e.keystroke.key.as_str(), "up" | "down" | "home" | "end")
@@ -685,35 +791,45 @@ impl RenderOnce for DropdownMenu {
                     w.prevent_default();
                     cx.stop_propagation();
                     state.update(cx, |s, cx| {
-                        s.show(start);
+                        s.show(
+                            self.rows
+                                .enabled(&options, start, e.keystroke.key == "end")
+                                .unwrap_or(start),
+                        );
                         cx.notify()
                     });
                 }
             })
+            .into_any_element()
     }
 }
 
-fn option_popup(
-    label: SharedString,
-    options: ui::SuggestionMatches,
+fn option_list(
+    (rows, options): (Rows, ui::SuggestionMatches),
     index: usize,
     state: &maui::Entity<ui::ListBoxState>,
     cx: &App,
     theme: Theme,
     commit: impl Fn(usize, &SharedString, &mut Window, &mut App) + 'static,
-) -> AnyElement {
+) -> ListView {
     let c = theme.colors;
     let height = px((theme.typography.body_large.line_height + 16.).max(44.));
     let n = options.len();
     let commit = Rc::new(commit);
-    let list = ListView::new("matches", n, move |i, _, _| {
+    ListView::new("matches", n, move |i, w, cx| {
         let commit = commit.clone();
         let text = options.get(i).unwrap().clone();
         let source = options.source_index(i).unwrap();
+        let disabled = rows.disabled(source);
+        let selected = i == index && !disabled;
+        let active = theme.motion.state(("highlight", source), selected, w, cx);
         row()
             .id(i)
+            .control_style(true)
             .role(Role::ListBoxOption)
-            .aria_selected(i == index)
+            .aria_disabled(disabled)
+            .when(disabled, |el| el.opacity(0.38))
+            .aria_selected(selected)
             .aria_label(text.clone())
             .aria_position_in_set(i + 1)
             .aria_size_of_set(n)
@@ -721,47 +837,64 @@ fn option_popup(
             .w_full()
             .px(px(12.))
             .cursor_pointer()
-            .when(i == index, |el| {
-                el.aria_active_descendant()
-                    .bg(c.secondary_container)
-                    .text_color(c.on_secondary_container)
-            })
+            .when(selected, |el| el.aria_active_descendant())
+            .bg(c.secondary_container.opacity(active))
+            .text_color(mix_color(c.on_surface, c.on_secondary_container, active))
             .hover(|el| {
                 el.bg(c.primary_container)
                     .text_color(c.on_primary_container)
             })
-            .child(div().flex_1().min_w_0().truncate().child(text.clone()))
+            .child(rows.render(source, &text))
             .on_mouse_down(MouseButton::Left, |_, w, cx| {
                 w.prevent_default();
                 cx.stop_propagation()
             })
             .on_click(move |_, w, cx| {
                 cx.stop_propagation();
-                commit(source, &text, w, cx)
+                if !disabled {
+                    commit(source, &text, w, cx)
+                }
             })
     })
-    .track(state.read(cx).scroll());
+    .track(state.read(cx).scroll())
+}
+
+fn option_popup(
+    label: SharedString,
+    (rows, options, index): (Rows, ui::SuggestionMatches, usize),
+    state: &maui::Entity<ui::ListBoxState>,
+    cx: &App,
+    theme: Theme,
+    frame: SurfaceFrame,
+    commit: impl Fn(usize, &SharedString, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let c = theme.colors;
+    let height = px((theme.typography.body_large.line_height + 16.).max(44.));
+    let n = options.len();
+    let list = option_list((rows, options), index, state, cx, theme, commit);
     let state = state.clone();
-    ui::dropdown(
-        height * n.min(VISIBLE_OPTIONS) as f32 + px(8.),
-        div()
-            .id("options")
-            .size_full()
-            .role(Role::ListBox)
-            .aria_label(label)
-            .bg(c.surface_container_high)
-            .text_color(c.on_surface)
-            .type_style(theme.typography.body_large)
-            .rounded(px(theme.corners.small))
-            .when(theme.elevation, |el| el.shadow_md())
-            .p(px(4.))
-            .child(list),
+    let panel = div()
+        .id("options")
+        .size_full()
+        .role(Role::ListBox)
+        .aria_label(label)
+        .bg(c.surface_container_high)
+        .text_color(c.on_surface)
+        .type_style(theme.typography.body_large)
+        .rounded(px(theme.corners.small))
+        .when(theme.elevation, |el| el.shadow_md())
+        .p(px(4.))
+        .child(list);
+    frame.content(
+        ui::dropdown(
+            height * n.min(VISIBLE_OPTIONS) as f32 + px(8.),
+            panel.opacity(frame.progress),
+        )
+        .on_dismiss(move |_, cx| {
+            state.update(cx, |s, cx| {
+                s.close();
+                cx.notify()
+            })
+        }),
     )
-    .on_dismiss(move |_, cx| {
-        state.update(cx, |s, cx| {
-            s.close();
-            cx.notify()
-        })
-    })
-    .into_any_element()
 }

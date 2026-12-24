@@ -93,6 +93,56 @@ fn dialog_submits_a_typed_result_and_escape_cancels(cx: &mut TestAppContext) {
     assert_eq!(poll(&mut second), Poll::Ready(None));
     assert!(node(cx, "Save").is_some());
 }
+
+#[maui::test]
+fn picker_edits_a_fresh_draft_and_commits_only_on_confirm(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Screen::default());
+    cx.simulate_accessibility_activation();
+    for (action, expected) in [("Cancel", None), ("OK", Some(true))] {
+        let mut result = cx.update(|w, cx| {
+            Dialog::pick("Options", false, w, cx, |checked, change| {
+                Checkbox::new("flag", "Include photos", checked, change)
+            })
+        });
+        cx.run_until_parked();
+        let check = node(cx, "Include photos").unwrap();
+        cx.simulate_accessibility_action(check, Action::Click, None);
+        cx.run_until_parked();
+        assert!(poll(&mut result).is_pending());
+        let button = node(cx, action).unwrap();
+        cx.simulate_accessibility_action(button, Action::Click, None);
+        cx.run_until_parked();
+        assert_eq!(poll(&mut result), Poll::Ready(expected));
+    }
+}
+
+#[maui::test]
+fn modal_drawer_returns_the_destination_or_none(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| Screen::default());
+    cx.simulate_accessibility_activation();
+    let show = |w: &mut Window, cx: &mut maui::App| {
+        Drawer::show("Folders", w, cx, |select| {
+            Drawer::new("folders", ["Inbox", "Sent"], 0, select).icons([
+                Badge::new("2").over(Icon::Home),
+                Badge::new("").over(Icon::Next),
+            ])
+        })
+    };
+    let mut result = cx.update(show);
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|w, cx| w.simulate_next_frame(cx));
+    let target = node(cx, "Sent").unwrap();
+    cx.simulate_accessibility_action(target, Action::Click, None);
+    cx.run_until_parked();
+    assert_eq!(poll(&mut result), Poll::Ready(Some(1)));
+    let mut result = cx.update(show);
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(poll(&mut result), Poll::Ready(None));
+}
+
 #[maui::test]
 fn queued_notices_get_a_full_interval_and_clear_cancels(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Screen::default());
