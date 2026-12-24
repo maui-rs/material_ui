@@ -1,14 +1,14 @@
 use material_ui::*;
 use maui::{Entity, Window, div, prelude::*, px};
-// The CLI creates an application whose entry point refers to ui::Counter.
+// This replaces the gallery view in the WeChat test host.
 #[derive(Default)]
-pub struct Counter {
+pub struct Gallery {
     form: Option<Entity<FormState>>,
     level: f64,
     checked: bool,
     page: usize,
 }
-impl Render for Counter {
+impl Render for Gallery {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let form = self.form.get_or_insert_with(|| {
             cx.new(|_| {

@@ -11,20 +11,20 @@ name = "Material UI Gallery"
 icon = "assets/icon.png"
 
 [package.metadata.maui.window]
-width = 760
-height = 820
+width = 1180
+height = 860
 
 [dependencies]
-maui = { version = ">=0.9.6", features = ["plugins"] }
-maui_platform = { version = ">=0.9.6" }
+maui = { version = ">=0.9.9", features = ["plugins"] }
+maui_platform = { version = ">=0.9.9" }
 material_ui = { path = ".." }
 
 [build-dependencies]
-maui_build = { version = ">=0.9.6" }
+maui_build = { version = ">=0.9.9" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dev-dependencies]
-maui = { version = ">=0.9.6", features = ["test-support"] }
-maui_platform = { version = ">=0.9.6", features = ["headless-renderer", "text-system"] }
+maui = { version = ">=0.9.9", features = ["test-support"] }
+maui_platform = { version = ">=0.9.9", features = ["headless-renderer", "text-system"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [profile.dev]

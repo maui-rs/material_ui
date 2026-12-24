@@ -29,5 +29,5 @@ jobs:
       - run: cargo fmt --manifest-path example/Cargo.toml --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --locked
-      - name: Render the gallery
-        run: cargo test --manifest-path example/Cargo.toml --locked --lib -- --ignored
+      - name: Test and render the gallery
+        run: cargo test --manifest-path example/Cargo.toml --locked --lib -- --include-ignored
