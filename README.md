@@ -14,17 +14,14 @@ maui add material_ui
 
 ## Gallery
 
-Open the [interactive gallery](https://maui.rs/docs/examples) to explore components, color roles, typography and elevation. The
-list button in the app bar jumps to any of the six component groups. Tap the
-info button beside a sample to see which Rust types it uses. On wide screens
-the two columns scroll independently.
-
-Open **More components** in the Cards sample to try tables, sortable lists, menus and typed forms.
+Run these commands from the root of the Material UI repository.
 
 ```sh
 cd example
 maui run
 ```
+
+[Online gallery](https://maui.rs/examples)
 
 ## Common interactions
 

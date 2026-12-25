@@ -14,16 +14,14 @@ maui add material_ui
 
 ## 组件示例
 
-在卡片示例中点击 **More components** 可体验表格、列表排序、菜单和多类型表单。
-
-[在线示例](https://maui.rs/docs/zh/examples)包含组件、配色、排版和层级四页。组件页分为六组，宽屏下左右两栏可独立滚动。点击顶栏的列表按钮可跳转到指定分组，点击示例标题旁的信息按钮可查看用到的 Rust 类型。配色页支持点击色块复制色值。
-
-在 Material UI 仓库根目录运行以下命令。
+在 Material UI 仓库根目录运行以下命令：
 
 ```sh
 cd example
 maui run
 ```
+
+[在线示例](https://maui.rs/zh/examples)
 
 ## 常用交互
 
