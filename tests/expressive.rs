@@ -72,6 +72,34 @@ fn node(cx: &mut VisualTestContext, label: &str) -> Option<NodeId> {
 }
 
 #[maui::test]
+fn accessible_menu_activation_routes_keys_to_the_open_menu(cx: &mut TestAppContext) {
+    struct Commands;
+    impl Render for Commands {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            MenuBar::new("bar").child(MenuAnchor::new("file", "File").item(SubmenuButton::new(
+                "Export",
+                [MenuItem::new("PNG", |_, _| {})],
+            )))
+        }
+    }
+    let (_, cx) = cx.add_window_view(|_, _| Commands);
+    cx.simulate_accessibility_activation();
+    let anchor = node(cx, "File").unwrap();
+    cx.simulate_accessibility_action(anchor, Action::Click, None);
+    cx.run_until_parked();
+    assert!(node(cx, "Export").is_some());
+    cx.update(|w, _| assert_eq!(w.last_a11y_tree_update().unwrap().focus, anchor));
+    cx.simulate_keystrokes("right");
+    assert!(node(cx, "PNG").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(node(cx, "PNG").is_none());
+    assert!(node(cx, "Export").is_some());
+    cx.simulate_keystrokes("escape");
+    assert!(node(cx, "Export").is_none());
+    cx.update(|w, _| assert_eq!(w.last_a11y_tree_update().unwrap().focus, anchor));
+}
+
+#[maui::test]
 fn dialog_submits_a_typed_result_and_escape_cancels(cx: &mut TestAppContext) {
     let (_, cx) = cx.add_window_view(|_, _| Screen::default());
     cx.simulate_accessibility_activation();

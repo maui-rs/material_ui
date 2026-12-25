@@ -452,10 +452,12 @@ impl RenderOnce for MenuAnchor {
             })
             .read(cx)
             .clone();
-        if let Some(controller) = self.controller {
+        // Assistive activation can open the menu without a pointer press.
+        // Keep keyboard navigation on the anchor for every opening path.
+        let set_open = {
             let weak = state.downgrade();
             let handle = handle.clone();
-            controller.bind(move |open, w, cx| {
+            move |open: bool, w: &mut Window, cx: &mut App| {
                 let _ = weak.update(cx, |s, cx| {
                     if let Some(index) = first.filter(|_| open) {
                         handle.focus(w, cx);
@@ -465,7 +467,10 @@ impl RenderOnce for MenuAnchor {
                     }
                     cx.notify()
                 });
-            });
+            }
+        };
+        if let Some(controller) = self.controller {
+            controller.bind(set_open.clone());
         }
         // Each depth can close independently. Remember which row owned the
         // submenu even when the keyboard moves back to its parent.
@@ -487,23 +492,13 @@ impl RenderOnce for MenuAnchor {
                 .collect()
         });
         let rtl = w.system_preferences().right_to_left;
-        let trigger = state.clone();
         let mut anchor = target(
             ui::pressable(
                 self.id.clone(),
                 Role::Button,
                 self.label.clone(),
                 first.is_none(),
-                move |_, _, cx| {
-                    trigger.update(cx, |s, cx| {
-                        if open {
-                            s.close()
-                        } else if let Some(first) = first {
-                            s.jump(0, first)
-                        }
-                        cx.notify()
-                    })
-                },
+                move |_, w, cx| set_open(!open, w, cx),
             ),
             c.on_surface,
             maui::transparent_black(),
